@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.1
+
+- Fix: font subsets of different variants of one family (e.g. regular and
+  bold) could get the same subset tag (`ABCDEF+Name`) when they used the same
+  glyph ids. The tag is now computed from the embedded subset bytes, so
+  different subsets always get different tags (PDF 32000-1 9.6.4).
+
 ## 2.0.0
 
 Complete rewrite: `jspdf` is now a pure Dart port of

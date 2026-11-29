@@ -190,7 +190,8 @@ void writeIdentityHFont({
   // PDF 32000-1, 9.6.4: a font subset's name starts with a tag of six
   // uppercase letters and `+` (jsPDF omits it).
   final String subsetName =
-      '${subsetTag(font.fontName, metadata.glyIdsUsed)}+${toPDFName(font.fontName)}';
+      '${subsetTag(font.fontName, metadata.glyIdsUsed, data: encodedData)}'
+      '+${toPDFName(font.fontName)}';
   final pdfOutput = String.fromCharCodes(encodedData);
 
   // Font table stream
@@ -379,23 +380,47 @@ Map<String, dynamic> processUtf8Text({
 }
 
 /// Deterministic six-letter subset tag (`A`-`Z`) for the subset of
-/// [fontName] made of [glyphIds]: the same document always gets the same
-/// tag, on the VM and with dart2js (all intermediate values stay below 2^53).
-String subsetTag(String fontName, Iterable<int> glyphIds) {
-  int h = 17;
-  void mix(int v) => h = (h * 31 + (v & 0xffff)) % 2147483647;
+/// [fontName] made of [glyphIds].
+///
+/// Different subsets must get different tags (PDF 32000-1, 9.6.4): pass the
+/// embedded subset bytes as [data] (and the [fontStyle]), so variants of one
+/// family that use the same glyph ids (e.g. Calibri regular and bold) are
+/// told apart. The same document always gets the same tags, on the VM and
+/// with dart2js (all intermediate values stay below 2^53).
+String subsetTag(String fontName, Iterable<int> glyphIds,
+    {String? fontStyle, List<int>? data}) {
+  // Two independent polynomial hashes; three letters from each.
+  int h1 = 17;
+  int h2 = 29;
+  void mix(int v) {
+    h1 = (h1 * 31 + (v & 0xffff)) % 2147483647;
+    h2 = (h2 * 131 + (v & 0xffff)) % 2147483629;
+  }
+
   for (final int c in fontName.codeUnits) {
     mix(c);
   }
+  mix(0);
+  for (final int c in (fontStyle ?? '').codeUnits) {
+    mix(c);
+  }
+  mix(0);
   final List<int> ids = glyphIds.toSet().toList()..sort();
   for (final int id in ids) {
     mix(id);
   }
+  if (data != null) {
+    for (final int b in data) {
+      mix(b);
+    }
+  }
   final StringBuffer tag = StringBuffer();
-  for (int i = 0; i < 6; i++) {
-    tag.writeCharCode(65 + h % 26);
-    h ~/= 26;
-    if (h == 0) h = 7919 * (i + 1);
+  for (final int h in <int>[h1, h2]) {
+    int v = h;
+    for (int i = 0; i < 3; i++) {
+      tag.writeCharCode(65 + v % 26);
+      v ~/= 26;
+    }
   }
   return tag.toString();
 }

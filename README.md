@@ -34,7 +34,7 @@ documents on the **Web** and the **Dart VM** (server, CLI, Flutter).
 
 ```yaml
 dependencies:
-  jspdf: ^2.0.0
+  jspdf: ^2.0.1
 ```
 
 ```dart
