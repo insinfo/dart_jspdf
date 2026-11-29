@@ -6,6 +6,11 @@
   bold) could get the same subset tag (`ABCDEF+Name`) when they used the same
   glyph ids. The tag is now computed from the embedded subset bytes, so
   different subsets always get different tags (PDF 32000-1 9.6.4).
+- Performance (output unchanged byte for byte): PNG images are up to 8x
+  faster (table-driven inflate, typed PNG processing), text 3x, TrueType
+  text 4x, compression 3x, shapes 2x, JPEG 4x and SVG 1.6x faster with
+  dart2js. With `-O4` every benchmarked task is now faster than jsPDF 4.2.1
+  in the same browser.
 
 ## 2.0.0
 
