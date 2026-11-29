@@ -241,6 +241,55 @@ The output matches jsPDF's reference PDFs (its test suite is ported to
   blurred shadows, alpha and compositing operators that jsPDF ignores.
 - SVG is rendered as vectors (svg2pdf.js), not rasterized with canvg.
 
+## Performance
+
+Measured in the same Chrome, against jsPDF 4.2.1 (+ svg2pdf.js 2.2.3), with
+this package compiled by `dart compile js`. Median of 5 runs (after 2 warm-up
+runs) in milliseconds; every task includes `output()`. "Before" is 2.0.0.
+
+| Task | 2.0.0 | Now (`-O2`) | Now (`-O4`) | jsPDF 4.2.1 |
+|---|---|---|---|---|
+| Text, 50 pages × 60 lines | 48.5 | **14.6** | 9.9 | 16.9 |
+| Same, with `compress: true` | 65.4 | **21.0** | 14.7 | 21.8 |
+| 20,000 rectangles + 5,000 lines | 23.9 | **12.2** | 9.5 | 12.5 |
+| TrueType font (Roboto), 800 Unicode lines | 33.6 | 8.5 | **4.7** | 7.1 |
+| PNG RGBA 1024×768, 10 times | 3,042 | **380** | 356 | 536 |
+| JPEG 1024×768, 10 times | 7.6 | **1.7** | 1.6 | 1.6 |
+| SVG (bar chart), 10 times | 39.1 | 24.8 | **17.6** | 21.2 |
+
+The generated PDFs are identical byte for byte before and after the
+optimizations. With `-O4` every task is faster than jsPDF; with `-O2` the
+TrueType and SVG tasks are still about 20% slower (implicit type checks that
+`-O2` keeps). For production Web builds, `-O4` is recommended, e.g. with
+`build_web_compilers` (`webdev build`):
+
+```yaml
+# build.yaml
+targets:
+  $default:
+    builders:
+      build_web_compilers:entrypoint:
+        release_options:
+          dart2js_args:
+            - -O4
+```
+
+### Planned improvements
+
+- **Font parsing on demand / shared between documents (opt-in).** Apps that
+  register many fonts for every document (for example through
+  `JsPdf.apiEvents` / `addFonts`) but draw with only a few of them pay for
+  decoding and parsing every font. A future option will parse a font only
+  when it is first used, and reuse the parsed, read-only font program across
+  documents. It will be **off by default**: with it, an invalid font file
+  is reported when the font is first used instead of by `addFont`.
+- **SVG from the DOM.** `svg()` with a DOM element currently serializes it
+  and parses the markup again; building the tree directly from the DOM (as
+  svg2pdf.js does) removes that step.
+- **Fewer dynamic types in `text()`.** The text pipeline passes
+  `Map<String, dynamic>` payloads (jsPDF's plugin events); typed fast paths
+  would remove most of the checks `-O2` keeps.
+
 ## Platform notes
 
 - `save()`, `output('blob')` and `output('bloburl')` need a browser; on the VM
