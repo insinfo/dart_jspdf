@@ -101,6 +101,15 @@ abstract class SvgNode {
   /// Parent node.
   SvgNode? parent;
 
+  /// Memo of [svgNodeIsVisible] / [svgNodeAndChildrenVisible] for this node:
+  /// visibility only depends on the node, the parent's visibility and the
+  /// style sheets, which do not change while a document is rendered. Bits
+  /// (per function, for parentVisible false/true): computed, result.
+  int visibilityMemo = 0;
+
+  /// Style sheets [visibilityMemo] was computed with.
+  Object? visibilityMemoSheets;
+
   /// Creates a node.
   SvgNode(this.element, this.children);
 

@@ -293,7 +293,7 @@ class _Lz77 {
 /// Builds length-limited Huffman code lengths for [freqs].
 Uint8List _buildLengths(List<int> freqs, int maxBits, {int minSymbols = 2}) {
   final int n = freqs.length;
-  final List<int> f = List<int>.of(freqs);
+  final Int32List f = Int32List.fromList(freqs);
   int used = 0;
   for (final int v in f) {
     if (v > 0) used++;
@@ -322,25 +322,33 @@ Uint8List _buildLengths(List<int> freqs, int maxBits, {int minSymbols = 2}) {
 Uint8List _huffmanLengths(List<int> freqs) {
   final int n = freqs.length;
   final Uint8List lengths = Uint8List(n);
-  // Nodes: leaves 0..n-1, internal nodes appended.
-  final List<int> weight = <int>[];
-  final List<int> parent = <int>[];
-  final List<int> heap = <int>[];
-  final List<int> leafNode = List<int>.filled(n, -1);
+  // Nodes: leaves first, internal nodes appended (at most 2n - 1 nodes).
+  final Int32List weight = Int32List(2 * n);
+  final Int32List parent = Int32List(2 * n);
+  final Int32List heap = Int32List(2 * n);
+  final Int32List leafNode = Int32List(n);
+  int nodes = 0;
+  int size = 0;
   for (int i = 0; i < n; i++) {
+    leafNode[i] = -1;
     if (freqs[i] > 0) {
-      leafNode[i] = weight.length;
-      weight.add(freqs[i]);
-      parent.add(-1);
-      heap.add(weight.length - 1);
+      leafNode[i] = nodes;
+      weight[nodes] = freqs[i];
+      parent[nodes] = -1;
+      heap[size++] = nodes;
+      nodes++;
     }
   }
-  if (heap.length == 1) {
-    lengths[leafNode.indexWhere((int v) => v >= 0)] = 1;
+  if (size == 1) {
+    for (int i = 0; i < n; i++) {
+      if (leafNode[i] >= 0) {
+        lengths[i] = 1;
+        break;
+      }
+    }
     return lengths;
   }
   void siftDown(int i) {
-    final int size = heap.length;
     while (true) {
       final int l = 2 * i + 1;
       if (l >= size) return;
@@ -367,31 +375,31 @@ Uint8List _huffmanLengths(List<int> freqs) {
   }
 
   int pop() {
-    final int top = heap.first;
-    final int last = heap.removeLast();
-    if (heap.isNotEmpty) {
-      heap[0] = last;
+    final int top = heap[0];
+    size--;
+    if (size > 0) {
+      heap[0] = heap[size];
       siftDown(0);
     }
     return top;
   }
 
-  for (int i = (heap.length >> 1) - 1; i >= 0; i--) {
+  for (int i = (size >> 1) - 1; i >= 0; i--) {
     siftDown(i);
   }
-  while (heap.length > 1) {
+  while (size > 1) {
     final int a = pop();
     final int b = pop();
-    final int node = weight.length;
-    weight.add(weight[a] + weight[b]);
-    parent.add(-1);
+    final int node = nodes++;
+    weight[node] = weight[a] + weight[b];
+    parent[node] = -1;
     parent[a] = node;
     parent[b] = node;
-    heap.add(node);
-    siftUp(heap.length - 1);
+    heap[size++] = node;
+    siftUp(size - 1);
   }
-  final List<int> depth = List<int>.filled(weight.length, 0);
-  for (int node = weight.length - 2; node >= 0; node--) {
+  final Int32List depth = Int32List(nodes);
+  for (int node = nodes - 2; node >= 0; node--) {
     depth[node] = depth[parent[node]] + 1;
   }
   for (int i = 0; i < n; i++) {
@@ -508,8 +516,8 @@ void _writeBestBlock(
   int end, {
   required bool isLast,
 }) {
-  final List<int> litFreq = List<int>.filled(286, 0);
-  final List<int> distFreq = List<int>.filled(30, 0);
+  final Int32List litFreq = Int32List(286);
+  final Int32List distFreq = Int32List(30);
   int extraBits = 0;
   for (int i = 0; i < lz.count; i++) {
     final int sym = lz.lits[i];
@@ -538,12 +546,11 @@ void _writeBestBlock(
   while (hdist > 1 && distLengths[hdist - 1] == 0) {
     hdist--;
   }
-  final List<int> allLengths = <int>[
-    ...litLengths.sublist(0, hlit),
-    ...distLengths.sublist(0, hdist),
-  ];
+  final Uint8List allLengths = Uint8List(hlit + hdist)
+    ..setRange(0, hlit, litLengths)
+    ..setRange(hlit, hlit + hdist, distLengths);
   final List<int> rle = _runLengthEncode(allLengths);
-  final List<int> clFreq = List<int>.filled(19, 0);
+  final Int32List clFreq = Int32List(19);
   for (int i = 0; i < rle.length; i += 2) {
     clFreq[rle[i]]++;
   }

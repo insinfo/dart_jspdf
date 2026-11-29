@@ -2,6 +2,10 @@ import 'dart:typed_data';
 
 Uint8List? extractImageBytes(dynamic imageData) => null;
 
+/// Decodes [base64] with a native decoder when the platform has one (the
+/// browser's `atob`), or returns `null` (the caller uses dart:convert).
+Uint8List? nativeBase64Decode(String base64) => null;
+
 Object createPdfBlob(ByteBuffer data) {
   throw UnsupportedError(
       'PDF Blob output is only available in a browser runtime.');

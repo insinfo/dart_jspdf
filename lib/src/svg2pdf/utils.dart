@@ -711,6 +711,16 @@ String? _href(SvgXmlElement node, {bool xlinkFirst = false}) {
 
 /// svg2pdf.js `svgNodeIsVisible`.
 bool svgNodeIsVisible(SvgNode svgNode, bool parentVisible, Context context) {
+  // Bits 0..3 of the memo (see SvgNode.visibilityMemo).
+  final int shift = parentVisible ? 2 : 0;
+  final int? memo = _visibilityMemo(svgNode, context, shift);
+  if (memo != null) return memo == 1;
+  final bool result = _svgNodeIsVisible(svgNode, parentVisible, context);
+  svgNode.visibilityMemo |= (result ? 3 : 1) << shift;
+  return result;
+}
+
+bool _svgNodeIsVisible(SvgNode svgNode, bool parentVisible, Context context) {
   if (getAttribute(svgNode.element, context.styleSheets, 'display') == 'none') {
     return false;
   }
@@ -723,6 +733,30 @@ bool svgNodeIsVisible(SvgNode svgNode, bool parentVisible, Context context) {
 
 /// svg2pdf.js `svgNodeAndChildrenVisible`.
 bool svgNodeAndChildrenVisible(
+    SvgNode svgNode, bool parentVisible, Context context) {
+  // Bits 4..7 of the memo (see SvgNode.visibilityMemo).
+  final int shift = parentVisible ? 6 : 4;
+  final int? memo = _visibilityMemo(svgNode, context, shift);
+  if (memo != null) return memo == 1;
+  final bool result =
+      _svgNodeAndChildrenVisible(svgNode, parentVisible, context);
+  svgNode.visibilityMemo |= (result ? 3 : 1) << shift;
+  return result;
+}
+
+/// Memoized result at [shift] (`1` visible, `0` hidden), or `null`.
+int? _visibilityMemo(SvgNode node, Context context, int shift) {
+  if (!identical(node.visibilityMemoSheets, context.styleSheets)) {
+    node
+      ..visibilityMemoSheets = context.styleSheets
+      ..visibilityMemo = 0;
+    return null;
+  }
+  final int bits = (node.visibilityMemo >> shift) & 3;
+  return bits == 0 ? null : bits >> 1;
+}
+
+bool _svgNodeAndChildrenVisible(
     SvgNode svgNode, bool parentVisible, Context context) {
   bool visible = svgNodeIsVisible(svgNode, parentVisible, context);
   if (svgNode.element.children.isEmpty) return false;

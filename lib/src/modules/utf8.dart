@@ -24,28 +24,13 @@ String _jsNum(num value) =>
 /// Retorna a string em representação hexadecimal.
 String pdfEscape16(String text, TTFFont font) {
   final List<dynamic> widths = font.unicodeData.widths;
-  // Glyphs already listed in `widths` (pairs glyphId, [width]); rebuilt
-  // when the list was changed elsewhere. jsPDF uses widths.indexOf(glyph).
-  Set<int>? seen = _widthGlyphs[font];
-  if (seen == null || seen.length * 2 != widths.length) {
-    seen = <int>{
-      for (int j = 0; j < widths.length; j += 2)
-        if (widths[j] is int) widths[j] as int,
-    };
-    if (seen.length * 2 != widths.length) {
-      seen = null; // unusual content: fall back to scanning
-    } else {
-      _widthGlyphs[font] = seen;
-    }
-  }
-  _UsedGlyphs? used = _usedGlyphs[font];
-  if (used == null || used.length != font.glyIdsUsed.length) {
-    // First use, or the list was changed elsewhere: resynchronize.
-    used = _UsedGlyphs(font.glyIdsUsed.toSet(), font.glyIdsUsed.length);
-    _usedGlyphs[font] = used;
-  }
-  final _GlyphCache cache = _glyphCaches[font] ??= _GlyphCache();
-  final Int32List glyphOf = cache.glyphOf;
+  final List<int> used = font.glyIdsUsed;
+  final _EscapeState state =
+      _escapeStates[font] ??= _EscapeState(font.maxp.numGlyphs);
+  state.sync(used, widths);
+  final Int32List glyphOf = state.glyphOf;
+  final Uint8List flags = state.flags;
+  final int glyphCount = flags.length;
   final StringBuffer out = StringBuffer();
   for (final int charCode in text.runes) {
     // The cmap does not change after parsing: cache its BMP lookups.
@@ -59,62 +44,99 @@ String pdfEscape16(String text, TTFFont font) {
     } else {
       glyphId = font.characterToGlyph(charCode);
     }
+    final bool inRange = glyphId < glyphCount;
 
     // Registra o glyph como usado (once: the subset only needs the set;
     // jsPDF pushes every occurrence, which the subset deduplicates).
-    if (used.set.add(glyphId)) {
-      font.glyIdsUsed.add(glyphId);
-      used.length = font.glyIdsUsed.length;
+    if (!inRange || (flags[glyphId] & _usedFlag) == 0) {
+      used.add(glyphId);
+      state.usedLength = used.length;
+      if (inRange) flags[glyphId] |= _usedFlag;
     }
     font.toUnicode[glyphId] = charCode;
 
-    // Adiciona largura se ainda não registrada
-    final bool found;
-    if (seen != null) {
-      found = !seen.add(glyphId);
+    // Adiciona largura se ainda não registrada (jsPDF: widths.indexOf).
+    bool found;
+    if (inRange && !state.scanWidths) {
+      found = (flags[glyphId] & _widthFlag) != 0;
     } else {
-      bool scanFound = false;
+      found = false;
       for (int j = 0; j < widths.length; j += 2) {
         if (widths[j] == glyphId) {
-          scanFound = true;
+          found = true;
           break;
         }
       }
-      found = scanFound;
     }
     if (!found) {
       widths.add(glyphId);
       widths.add(<int>[font.widthOfGlyph(glyphId).toInt()]);
+      state.widthsLength = widths.length;
+      if (inRange) flags[glyphId] |= _widthFlag;
     }
 
     if (glyphId == 0) {
       // Espaços não são permitidos no cmap
       return out.toString();
     }
-    out.write(cache.hex[glyphId] ??= glyphId.toRadixString(16).padLeft(4, '0'));
+    out.write(inRange
+        ? state.hex[glyphId] ??= glyphId.toRadixString(16).padLeft(4, '0')
+        : glyphId.toRadixString(16).padLeft(4, '0'));
   }
   return out.toString();
 }
 
-final Expando<Set<int>> _widthGlyphs = Expando<Set<int>>('widthGlyphs');
+const int _usedFlag = 1;
+const int _widthFlag = 2;
 
-/// Per-font lookups for [pdfEscape16]: BMP character → glyph id (-1 =
-/// not cached yet) and glyph id → 4-digit hex string.
-class _GlyphCache {
+/// Per-font state of [pdfEscape16]: BMP character → glyph id cache (-1 =
+/// not cached), per-glyph flags (in `glyIdsUsed`, listed in `widths`) and
+/// hex strings. The flags are rebuilt when the lists were changed
+/// elsewhere (their length differs from the last one seen).
+class _EscapeState {
+  _EscapeState(int glyphCount)
+      : flags = Uint8List(glyphCount < 0 ? 0 : glyphCount),
+        hex = List<String?>.filled(glyphCount < 0 ? 0 : glyphCount, null);
+
   final Int32List glyphOf = Int32List(0x10000)..fillRange(0, 0x10000, -1);
-  final Map<int, String> hex = <int, String>{};
+  final Uint8List flags;
+  final List<String?> hex;
+  int usedLength = -1;
+  int widthsLength = -1;
+
+  /// `widths` has unexpected entries: look glyphs up by scanning it.
+  bool scanWidths = false;
+
+  void sync(List<int> used, List<dynamic> widths) {
+    if (usedLength != used.length) {
+      for (int g = 0; g < flags.length; g++) {
+        flags[g] &= ~_usedFlag;
+      }
+      for (final int g in used) {
+        if (g >= 0 && g < flags.length) flags[g] |= _usedFlag;
+      }
+      usedLength = used.length;
+    }
+    if (widthsLength != widths.length) {
+      for (int g = 0; g < flags.length; g++) {
+        flags[g] &= ~_widthFlag;
+      }
+      scanWidths = widths.length.isOdd;
+      for (int j = 0; j + 1 < widths.length; j += 2) {
+        final Object? g = widths[j];
+        if (g is int && g >= 0 && g < flags.length) {
+          flags[g] |= _widthFlag;
+        } else {
+          scanWidths = true;
+        }
+      }
+      widthsLength = widths.length;
+    }
+  }
 }
 
-final Expando<_GlyphCache> _glyphCaches = Expando<_GlyphCache>('glyphCaches');
-
-class _UsedGlyphs {
-  final Set<int> set;
-  int length;
-
-  _UsedGlyphs(this.set, this.length);
-}
-
-final Expando<_UsedGlyphs> _usedGlyphs = Expando<_UsedGlyphs>('usedGlyphs');
+final Expando<_EscapeState> _escapeStates =
+    Expando<_EscapeState>('pdfEscape16State');
 
 /// Gera um CMap ToUnicode para embedding no PDF.
 ///

@@ -3838,8 +3838,10 @@ class JsPdf {
         file.contains('\n') ||
         file.contains('\r') ||
         file.contains('\t');
-    return base64
-        .decode(hasWhitespace ? file.replaceAll(RegExp(r'\s+'), '') : file);
+    final String compact =
+        hasWhitespace ? file.replaceAll(RegExp(r'\s+'), '') : file;
+    // The browser's atob is much faster than dart:convert with dart2js.
+    return browser.nativeBase64Decode(compact) ?? base64.decode(compact);
   }
 
   ByteBuffer _getArrayBuffer(String data) {

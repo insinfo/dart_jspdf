@@ -8,6 +8,24 @@ import '../modules/addimage.dart'
     show atob, binaryStringToUint8Array, jsUnescape;
 import 'file_loading_html.dart' show platformLoadFileSync;
 
+/// Decodes [base64] with the browser's native `atob` (much faster than
+/// dart:convert with dart2js). Returns `null` for input `atob` rejects, so
+/// the caller falls back to dart:convert (and its error messages).
+Uint8List? nativeBase64Decode(String base64) {
+  final String binary;
+  try {
+    binary = window.atob(base64);
+  } on Object {
+    return null;
+  }
+  final int n = binary.length;
+  final Uint8List bytes = Uint8List(n);
+  for (int i = 0; i < n; i++) {
+    bytes[i] = binary.codeUnitAt(i);
+  }
+  return bytes;
+}
+
 Uint8List? extractImageBytes(dynamic imageData) {
   // addimage.js getImageDataFromElement: an <img> whose src is a base64
   // data URL is decoded directly (keeping the original encoded bytes);
