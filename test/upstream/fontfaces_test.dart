@@ -1,6 +1,5 @@
 // Port of jsPDF test/specs/fontfaces.spec.mjs (src/libs/fontFace.js, ported
 // to lib/src/libs/font_face.dart).
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

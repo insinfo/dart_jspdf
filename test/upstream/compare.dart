@@ -4,13 +4,13 @@
 // test/upstream/*_test.dart. They compare the generated PDF line by line with
 // the reference PDFs of jsPDF (test/upstream/reference/), after resetting the
 // creation date, the file ID and the producer.
-@TestOn('vm')
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+
+import 'resource_loader.dart';
 
 /// Directory of the reference files (copied from jsPDF test/reference).
 const String referenceDir = 'test/upstream/reference';
@@ -25,8 +25,17 @@ String loadBinaryResource(String path) =>
     String.fromCharCodes(loadBinaryBytes(path));
 
 /// Reads `test/upstream/<path>` as bytes.
-Uint8List loadBinaryBytes(String path) =>
-    File('$upstreamDir/$path').readAsBytesSync();
+Uint8List loadBinaryBytes(String path) {
+  final Uint8List? bytes = readPackageFile('$upstreamDir/$path');
+  if (bytes == null) {
+    throw StateError("Error loading '$upstreamDir/$path'");
+  }
+  return bytes;
+}
+
+/// Whether `test/upstream/<path>` exists.
+bool upstreamFileExists(String path) =>
+    readPackageFile('$upstreamDir/$path') != null;
 
 /// jsPDF `resetFile`.
 String resetFile(String pdfFile) {
@@ -47,19 +56,15 @@ String _trim(String s) => s.replaceAll(RegExp(r'^\s+|\s+$'), '');
 /// Set the environment variable `JSPDF_WRITE_ACTUAL=1` to write the actual
 /// output next to the reference as `<name>.actual.pdf` (for debugging).
 void comparePdf(String actual, String expectedFile, [String? suite]) {
-  final File file = File('$referenceDir/$expectedFile');
-  if (!file.existsSync()) {
+  if (!upstreamFileExists('reference/$expectedFile')) {
     fail("Error loading 'reference/$expectedFile'");
   }
   final String expected =
       resetFile(_trim(loadBinaryResource('reference/$expectedFile')));
   final String got = resetFile(_trim(actual));
-  if (Platform.environment['JSPDF_WRITE_ACTUAL'] == '1' && got != expected) {
-    final String out =
-        '${Directory.systemTemp.path}/jspdf_actual/$expectedFile';
-    File(out)
-      ..createSync(recursive: true)
-      ..writeAsBytesSync(got.codeUnits.map((int c) => c & 0xff).toList());
+  if (environmentVariable('JSPDF_WRITE_ACTUAL') == '1' && got != expected) {
+    writeActualOutput(
+        expectedFile, got.codeUnits.map((int c) => c & 0xff).toList());
   }
   final List<String> a = got.replaceAll('\r', '').split('\n');
   final List<String> e = expected.replaceAll('\r', '').split('\n');

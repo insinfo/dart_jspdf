@@ -1,7 +1,6 @@
 // Object-by-object comparison of a PDF with a jsPDF reference, for the
 // cases where the Dart port intentionally differs from jsPDF (see
 // [comparePdfObjects]).
-@TestOn('vm')
 library;
 
 import 'package:test/test.dart';

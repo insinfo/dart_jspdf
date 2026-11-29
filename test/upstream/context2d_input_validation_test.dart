@@ -5,7 +5,6 @@
 // argument a compile-time error, so the numeric cases use `double.nan`
 // (the value `isNaN` actually detects). Non-string texts (`false`) are also
 // rejected by the type system: they are checked through a dynamic call.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

@@ -1,5 +1,4 @@
 // Port of jsPDF test/specs/context2d.complex.spec.js.
-@TestOn('vm')
 library;
 
 import 'dart:math' as math;

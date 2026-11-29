@@ -1,5 +1,4 @@
 // Port of jsPDF test/specs/context2d.spec.js.
-@TestOn('vm')
 library;
 
 import 'dart:math' as math;
@@ -22,17 +21,60 @@ JsPdf _doc({
       floatPrecision: floatPrecision ?? 16,
     ));
 
+String _mediaBox(String pdf) =>
+    RegExp(r'/MediaBox \[[^\]]*\]').firstMatch(pdf)![0]!;
+
+/// Fill colours of [pdf] as `r g b` rounded to 2 decimals (`v g` gray
+/// fills count as `v v v`).
+Set<String> _fillColors(String pdf) {
+  String f(String v) => double.parse(v).toStringAsFixed(2);
+  return <String>{
+    for (final RegExpMatch m
+        in RegExp(r'(?:^|\s)([\d.]+) ([\d.]+) ([\d.]+) rg').allMatches(pdf))
+      '${f(m[1]!)} ${f(m[2]!)} ${f(m[3]!)}',
+    for (final RegExpMatch m
+        in RegExp(r'(?:^|\s)([\d.]+) g(?=\s)').allMatches(pdf))
+      '${f(m[1]!)} ${f(m[1]!)} ${f(m[1]!)}',
+  };
+}
+
+/// Text strings shown with `Tj` in [pdf].
+Set<String> _texts(String pdf) => RegExp(r'\(((?:\\.|[^\\)])*)\) Tj')
+    .allMatches(pdf)
+    .map((RegExpMatch m) => m[1]!)
+    .toSet();
+
 void main() {
   group('Context2D: standard tests', () {
     // Both specs run only in the browser upstream (`!isNode`) and render an
     // SVG with Canvg, a JavaScript SVG-to-canvas library.
-    test('bar_graph_with_text_and_lines - direct svg', () {},
-        skip: 'Needs Canvg (JavaScript SVG renderer driving the canvas '
-            'API); browser-only upstream, no Dart equivalent.');
+    // Canvg is a separate JavaScript library (not part of jsPDF) that
+    // draws the SVG through the canvas API. The port renders SVG with its
+    // svg2pdf port instead (vector output with its own operators), so the
+    // same SVG is drawn on the same page and the test checks that every
+    // fill colour and every text string of the reference is drawn.
+    void directSvg(String svgFile, String pdfFile) {
+      final String svg = loadBinaryResource('reference/$svgFile');
+      final JsPdf doc = _doc(format: 'c1', floatPrecision: 3);
+      final Context2D ctx = doc.context2d;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 1000, 700);
+      doc.svgSync(svg, const Svg2pdfOptions(width: 1000, height: 500));
+      final String expected = loadBinaryResource('reference/$pdfFile');
+      final String actual = doc.output() as String;
+      expect(actual, contains(_mediaBox(expected)), reason: 'page size');
+      expect(_fillColors(actual), containsAll(_fillColors(expected)));
+      expect(_texts(actual), containsAll(_texts(expected)));
+    }
 
-    test('piechart - direct svg', () {},
-        skip: 'Needs Canvg (JavaScript SVG renderer driving the canvas '
-            'API); browser-only upstream, no Dart equivalent.');
+    test('bar_graph_with_text_and_lines - direct svg', () {
+      directSvg('bar_graph_with_text_and_lines.svg',
+          'bar_graph_with_text_and_lines.pdf');
+    });
+
+    test('piechart - direct svg', () {
+      directSvg('piechart.svg', 'piechart.pdf');
+    });
 
     test('context2d: paths', () {
       final JsPdf doc = _doc(format: 'letter', floatPrecision: 2);

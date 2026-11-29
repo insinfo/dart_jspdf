@@ -8,7 +8,6 @@
 // - every image has the reference's width and height;
 // - the opaque pixels match the decoded reference JPEG within the JPEG
 //   quality-100 error.
-@TestOn('vm')
 library;
 
 import 'dart:typed_data';

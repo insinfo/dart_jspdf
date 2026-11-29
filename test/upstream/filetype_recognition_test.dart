@@ -1,4 +1,3 @@
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

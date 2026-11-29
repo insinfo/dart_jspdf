@@ -88,6 +88,9 @@ class JsPdfOptions {
   /// Espaçamento entre caracteres inicial (`charSpace` do jsPDF).
   final double? charSpace;
 
+  /// Initial line width (jsPDF `options.lineWidth`, default 0.200025).
+  final double? lineWidth;
+
   const JsPdfOptions({
     this.orientation = 'portrait',
     this.unit = 'mm',
@@ -105,6 +108,7 @@ class JsPdfOptions {
     this.encryption,
     this.lineHeight,
     this.charSpace,
+    this.lineWidth,
   });
 }
 
@@ -421,6 +425,9 @@ class JsPdf {
     _precision = options.precision;
     _activeCharSpace = options.charSpace;
     setLineHeightFactor(options.lineHeight);
+    // jsPDF: `options.lineWidth || 0.200025`.
+    final double? lineWidth = options.lineWidth;
+    if (lineWidth != null && lineWidth != 0) _lineWidth = lineWidth;
 
     final String Function(num) baseHpf = createHpf(options.floatPrecision);
     // Como no jsPDF, `precision` (opções ou setPrecision) tem precedência
@@ -2981,6 +2988,9 @@ class JsPdf {
   /// - 'blob': retorna Blob
   /// - 'bloburl'/'bloburi': retorna URL do blob
   /// - 'dataurlstring'/'datauristring': retorna data URI
+  /// - 'dataurlnewwindow', 'pdfjsnewwindow' (opção `pdfJsUrl`),
+  ///   'pdfobjectnewwindow' (opção `pdfObjectUrl`): abre uma janela (só no
+  ///   browser) e retorna o objeto `window` (ou `null` se bloqueada)
   ///
   /// [options] pode ser o nome do arquivo (`String`) ou um mapa com
   /// `filename` (padrão `generated.pdf`), como no jsPDF.
@@ -3001,6 +3011,24 @@ class JsPdf {
       case 'bloburl':
       case 'bloburi':
         return browser.createPdfBlobUrl(_getArrayBuffer(pdfString));
+      case 'dataurlnewwindow':
+        return browser.openDataUrlNewWindow(
+            output('datauristring', options) as String, filename);
+      case 'pdfjsnewwindow':
+        final Object? pdfJsUrl = options is Map ? options['pdfJsUrl'] : null;
+        return browser.openPdfJsNewWindow(
+            pdfJsUrl is String && pdfJsUrl.isNotEmpty
+                ? pdfJsUrl
+                : 'examples/PDF.js/web/viewer.html',
+            filename,
+            () => output('bloburl') as String);
+      case 'pdfobjectnewwindow':
+        return browser.openPdfObjectNewWindow(<String, Object?>{
+          if (options is Map)
+            for (final MapEntry<Object?, Object?> e in options.entries)
+              '${e.key}': e.value,
+          'filename': filename,
+        }, () => output('dataurlstring') as String);
       case 'datauristring':
       case 'dataurlstring':
         final String encoded =
@@ -3747,6 +3775,11 @@ class JsPdf {
   }
 
   Object _getBlob(String data) => browser.createPdfBlob(_getArrayBuffer(data));
+
+  /// Wraps a binary string (one byte per character) in an `application/pdf`
+  /// `Blob` (`getBlob` interno do jsPDF). Browser only: throws
+  /// [UnsupportedError] elsewhere.
+  Object getBlob(String data) => _getBlob(data);
 
   /// Converte uma string binária (um byte por caractere) em `ByteBuffer`
   /// (`getArrayBuffer` interno do jsPDF).

@@ -2,7 +2,6 @@
 //
 // `doc.addFont(postScriptName, fontName, fontStyle)` takes the style as the
 // named `fontStyle` parameter in the Dart API.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

@@ -1,4 +1,3 @@
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';
@@ -6,6 +5,9 @@ import 'package:test/test.dart';
 
 import 'compare.dart';
 import 'fixtures.dart';
+
+const String _browserOnly =
+    'browser-only; runs in test/browser/upstream/addimage_browser_test.dart';
 
 void main() {
   group('Module: addimage', () {
@@ -33,14 +35,11 @@ void main() {
       expect(sHashCode('testtest'), -1145835484);
     });
 
-    test('addImage: canvas in addImage', () {},
-        skip: 'Browser only upstream: needs an HTMLCanvasElement.');
+    test('addImage: canvas in addImage', () {}, skip: _browserOnly);
 
     test('addImage: empty canvas in addImage should throw', () {},
-        skip: 'Browser only upstream: needs an HTMLCanvasElement.');
+        skip: _browserOnly);
 
-    test('addImage: HTMLImageElement in addImage', () {},
-        skip: 'Browser only upstream: needs an HTMLImageElement and a '
-            'canvas.');
+    test('addImage: HTMLImageElement in addImage', () {}, skip: _browserOnly);
   });
 }

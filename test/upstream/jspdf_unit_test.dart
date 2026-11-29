@@ -15,7 +15,6 @@
 // verbatim. JS `null` as path style ("build the path but do not paint it") is
 // `''` in Dart, where `null` means "use the default path operation" (JS
 // `undefined`).
-@TestOn('vm')
 library;
 
 import 'dart:async';
@@ -647,7 +646,9 @@ void main() {
 
     test('jsPDF private function getBlob', () {
       // Upstream only runs this in browsers (`global.isNode !== true`).
-    }, skip: 'Blob only exists in browsers (upstream skips it on Node too)');
+    },
+        skip: 'browser-only; runs in '
+            'test/browser/upstream/jspdf_unit_browser_test.dart');
 
     test('jsPDF private function output', () {
       final JsPdf doc = JsPdf(_fp2);

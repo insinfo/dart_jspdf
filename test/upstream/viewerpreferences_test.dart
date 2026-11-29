@@ -1,5 +1,4 @@
 // Port of jsPDF test/specs/viewerpreferences.spec.js.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

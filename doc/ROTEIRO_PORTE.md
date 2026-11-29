@@ -236,6 +236,7 @@ Correções feitas durante a fase:
 - Suíte do jsPDF (52 specs) e unitários do html2canvas (12) portados para `test/upstream/`, com os 223 arquivos de referência copiados para `test/upstream/reference/` (fora do pacote via `.pubignore`). Resultado: 631 casos passando e 36 pulados (APIs só de navegador ou `xit` no upstream).
 - `comparePdf` (porte de `compare.js`) compara linha a linha. Onde o jsPDF está errado ou piora o resultado, o port mantém o comportamento melhor e o teste compara de outro jeito, com comentário: `lossless_image_compare.dart` (BMP/GIF/WebP sem perda e com alfa), `object_compare.dart` (AcroForm com `/DA`/`/DR` e `/Fields` só com campos raiz), `inflate_compare.dart` (streams Flate do nosso DEFLATE, PNG 16 bits).
 - Regra: nunca piorar o port só para bater bytes com o upstream.
+- A suíte do upstream roda também no Chrome (`dart test -p chrome ... test/upstream`, no CI): `test/upstream/resource_loader*.dart` lê as referências com `dart:io` na VM e com XHR síncrono no navegador (como o `compare.js`). Os casos só de navegador estão em `test/browser/upstream/` (Blob/bloburl, `*newwindow` com XSS e SRI, `addImage` com canvas e `<img>`, `html()` com DOM, `index.ts` do html2canvas); os 2 do Canvg são verificados com o svg2pdf. Continuam pulados apenas os `xit` do upstream e os 3 testes de `process.permission` (só Node).
 
 #### Lacunas conhecidas (não bloqueantes)
 - Porter-Duff: `source-atop`/`destination-atop`/`xor` aproximados quando origem e destino são semitransparentes no mesmo pixel; `lighter` usa Screen. Muitas composições encadeadas sem merge criam aninhamento profundo de forms.
@@ -246,7 +247,7 @@ Correções feitas durante a fase:
 
 ### Última validação
 
-- 2026-11-28: `dart analyze` ✅ 0 issues, `dart format` ✅, `dart test` ✅ 1616 testes (VM, 36 pulados; inclui 631 do upstream), `dart test -p chrome` ✅ 912 testes (dart2js), `dart compile exe`/`js` ✅, `dart pub publish --dry-run` ✅.
+- 2026-11-28: `dart analyze` ✅ 0 issues, `dart format` ✅, `dart test` ✅ 1618 testes (VM, 34 pulados), `dart test -p chrome` ✅ 1558 testes (dart2js; inclui a suíte do upstream e `test/browser/upstream`), `dart compile exe`/`js` ✅, `dart pub publish --dry-run` ✅.
 
 ---
 

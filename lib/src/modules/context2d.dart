@@ -1366,6 +1366,17 @@ class Context2D {
       throw ArgumentError('drawImage requires x, y, width and height.');
     }
     final PdfMatrix transform = _ctx.transform;
+    // A "crop" of the whole source (html2canvas draws replaced elements as
+    // `drawImage(img, 0, 0, naturalWidth, naturalHeight, dx, dy, dw, dh)`)
+    // is the 5-argument form, which jsPDF renders with its own pipeline.
+    if (crop && sx == 0 && sy == 0 && _jsDoc != null) {
+      final PdfImage? natural = _naturalImageSize(img);
+      if (natural != null &&
+          natural.width == swidth &&
+          natural.height == sheight) {
+        crop = false;
+      }
+    }
     if (!crop &&
         swidth != null &&
         _jsDoc != null &&
@@ -2745,6 +2756,18 @@ class Context2D {
       return null;
     }
     return null;
+  }
+
+  /// Image properties (natural size) of [image], or `null` if it cannot be
+  /// decoded (jsPDF `getImageProperties`).
+  PdfImage? _naturalImageSize(Object? image) {
+    try {
+      final Uint8List? bytes = _imageBytes(image);
+      if (bytes == null) return null;
+      return _jsDoc?.getImageProperties(bytes);
+    } on Object {
+      return null;
+    }
   }
 
   Uint8List? _imageBytes(Object? image) {

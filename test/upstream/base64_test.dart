@@ -1,4 +1,3 @@
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';
@@ -9,7 +8,8 @@ import 'fixtures.dart';
 void main() {
   group('Module: addimage bas64Validation', () {
     test('addImage: base64 validation in use with addImage-Call', () {},
-        skip: 'Browser only upstream: needs a canvas (canvas.toDataURL()).');
+        skip: 'browser-only; runs in '
+            'test/browser/upstream/base64_browser_test.dart');
 
     test('addImage: extractImageFromDataUrl', () {
       final String blackpixel = fixture('blackpixel_charset');

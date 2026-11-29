@@ -1,13 +1,15 @@
 // Port of jsPDF test/specs/ttfsupport.spec.js.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';
 import 'package:test/test.dart';
 
 import 'compare.dart';
+import 'resource_loader.dart';
 
-const String _ptSansPath = './test/upstream/reference/PTSans.ttf';
+/// `./test/reference/PTSans.ttf` upstream: a file path on the VM, a URL on
+/// the test server in the browser.
+final String _ptSansPath = packageFileUrl('test/upstream/reference/PTSans.ttf');
 
 void main() {
   group('TTFSupport', () {

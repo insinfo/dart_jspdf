@@ -15,7 +15,6 @@
 // [acroFormDifference]: the port intentionally writes the default /DA and
 // the /DR fonts on /AcroForm, keeps /DA on text fields and lists only root
 // fields in /Fields, as the PDF specification requires (jsPDF omits them).
-@TestOn('vm')
 library;
 
 import 'dart:math' as math;

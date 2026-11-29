@@ -1,5 +1,4 @@
 // Port of jsPDF test/specs/split_text_to_size.spec.js.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

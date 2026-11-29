@@ -1,5 +1,4 @@
 // Port of jsPDF test/specs/shapes.spec.js.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

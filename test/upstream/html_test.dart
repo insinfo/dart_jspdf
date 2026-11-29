@@ -7,6 +7,8 @@
 // What does not depend on the DOM is ported (options, margins, the
 // html2canvas option merge, callbacks, repeated rendering); comparisons whose
 // content comes from the DOM layout are skipped with the precise reason.
+// VM version (textual renderer); in the browser html() renders with the
+// html2canvas port: see test/browser/upstream/html_browser_test.dart.
 @TestOn('vm')
 library;
 

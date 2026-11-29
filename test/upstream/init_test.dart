@@ -1,8 +1,6 @@
 // Port of jsPDF test/specs/init.spec.js.
-@TestOn('vm')
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:jspdf/jspdf.dart';
@@ -11,8 +9,7 @@ import 'package:test/test.dart';
 import 'compare.dart';
 
 const String _browserOnly =
-    'Browser-only: needs window.open / a DOM popup document '
-    '(not available on the Dart VM; jsPDF also skips it under Node).';
+    'browser-only; runs in test/browser/upstream/init_browser_test.dart';
 
 void main() {
   group('Core: Initialization Options', () {
@@ -255,7 +252,7 @@ String _normalizeCompressed(String pdf) {
         final List<int> raw =
             m.group(1)!.codeUnits.map((int c) => c & 0xff).toList();
         final String inflated =
-            String.fromCharCodes(ZLibDecoder().convert(raw));
+            String.fromCharCodes(zlibDecode(Uint8List.fromList(raw)));
         return 'stream\n$inflated\nendstream';
       })
       .replaceAll(RegExp(r'/Length \d+'), '/Length <n>')

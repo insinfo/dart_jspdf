@@ -6,12 +6,11 @@
 // helper decodes the streams of both files (ASCIIHexDecode and FlateDecode
 // filter chains), writes the decoded bytes as hex lines, masks /Length,
 // xref offsets and startxref, and compares the result line by line.
-@TestOn('vm')
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:jspdf/jspdf.dart';
 import 'package:test/test.dart';
 
 import 'compare.dart';
@@ -26,8 +25,7 @@ typedef StreamTransform = Uint8List Function(String dict, Uint8List data);
 /// before the comparison (see [unpredict16BitSwap]).
 void comparePdfInflated(String actual, String expectedFile,
     {StreamTransform? transformExpected, StreamTransform? transformActual}) {
-  final File file = File('$referenceDir/$expectedFile');
-  if (!file.existsSync()) {
+  if (!upstreamFileExists('reference/$expectedFile')) {
     fail("Error loading 'reference/$expectedFile'");
   }
   final List<String> e = _normalize(
@@ -71,7 +69,7 @@ List<String> _normalize(String pdf, StreamTransform? transform) {
       if (remaining.isEmpty && f == 'ASCIIHexDecode') {
         data = _asciiHexDecode(data);
       } else if (remaining.isEmpty && f == 'FlateDecode') {
-        data = Uint8List.fromList(ZLibDecoder().convert(data));
+        data = zlibDecode(data);
       } else {
         remaining.add(f);
       }

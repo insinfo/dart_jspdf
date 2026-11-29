@@ -5,7 +5,6 @@
 // all browsers"). The Dart port intentionally renders the SVG as vector
 // content through the svg2pdf port, so `addSvgAsImage.pdf` cannot match byte
 // for byte: the test below checks the structure/behavior instead.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';

@@ -1,11 +1,11 @@
 // Port of jsPDF test/specs/text.spec.js.
-@TestOn('vm')
 library;
 
 import 'package:jspdf/jspdf.dart';
 import 'package:test/test.dart';
 
 import 'compare.dart';
+import 'resource_loader.dart';
 
 Matcher _throwsMessage(String message) => throwsA(predicate(
     (Object? e) => e is ArgumentError && e.message == message,
@@ -179,9 +179,10 @@ void main() {
 
     test('should justify custom font', () {
       final JsPdf doc = JsPdf(const JsPdfOptions(floatPrecision: 2));
-      doc.allowFsRead = <String>['./test/upstream/reference/PTSans.ttf'];
-      final String ptSans =
-          doc.loadFile('./test/upstream/reference/PTSans.ttf')!;
+      final String ptSansPath =
+          packageFileUrl('test/upstream/reference/PTSans.ttf');
+      doc.allowFsRead = <String>[ptSansPath];
+      final String ptSans = doc.loadFile(ptSansPath)!;
       doc.addFileToVFS('PTSans.ttf', ptSans);
       doc.addFont('PTSans.ttf', 'PTSans', fontStyle: 'normal');
       doc.setFont('PTSans');

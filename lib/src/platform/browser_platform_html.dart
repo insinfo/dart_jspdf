@@ -1,10 +1,35 @@
 import 'dart:async';
 import 'dart:html';
+import 'dart:js_util' as js_util;
 import 'dart:typed_data';
 
 import '../libs/zlib_codec.dart';
+import '../modules/addimage.dart'
+    show atob, binaryStringToUint8Array, jsUnescape;
+import 'file_loading_html.dart' show platformLoadFileSync;
 
 Uint8List? extractImageBytes(dynamic imageData) {
+  // addimage.js getImageDataFromElement: an <img> whose src is a base64
+  // data URL is decoded directly (keeping the original encoded bytes);
+  // any other src is loaded synchronously like jsPDF's loadFile(src, true).
+  if (imageData is ImageElement && imageData.hasAttribute('src')) {
+    final String src = imageData.getAttribute('src') ?? '';
+    if (src.startsWith('data:image/')) {
+      return binaryStringToUint8Array(
+          atob(jsUnescape(src).split('base64,').last));
+    }
+    // Unlike jsPDF, an empty src is not fetched (it would load the page).
+    final String? loaded = src.isEmpty ? null : platformLoadFileSync(src);
+    if (loaded != null) {
+      return binaryStringToUint8Array(loaded);
+    }
+  }
+  if (imageData is CanvasElement &&
+      (imageData.width == 0 || imageData.height == 0)) {
+    throw ArgumentError('Given canvas must have data. Canvas width: '
+        '${imageData.width}, height: ${imageData.height}');
+  }
+
   if (imageData is ImageData) {
     return _rgbaToPng(
       imageData.data,
@@ -59,6 +84,122 @@ void savePdfBytes(ByteBuffer data, String filename) {
     anchor.remove();
     Url.revokeObjectUrl(url);
   });
+}
+
+/// Opens the popup used by the `dataurlnewwindow`, `pdfjsnewwindow` and
+/// `pdfobjectnewwindow` outputs (jsPDF `globalObject.open()`). Returns the
+/// raw JavaScript window object, or `null` when the popup was blocked.
+///
+/// Test seam: tests replace it with a function returning a fake window (a JS
+/// object with a `document` and, for `pdfobjectnewwindow`, a `PDFObject`),
+/// as jsPDF's specs do with `spyOn(global, "open")`.
+Object? Function() pdfWindowOpener = _openWindow;
+
+Object? _openWindow() =>
+    js_util.callMethod<Object?>(window, 'open', const <Object?>[]);
+
+const String _pdfObjectDefaultUrl =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdfobject/2.1.1/pdfobject.min.js';
+const String _pdfObjectIntegrity = 'sha512-4ze/a9/4jqu+tX9dfOqJYSvyYd5M6qum/'
+    '3HpCLr+/Jqf0whc37VUbkpNGHR7/8pSnCFw47T1fmIpwBV7UySh3g==';
+
+/// jsPDF `initializeNewWindow`: empties the popup's head and body and adds
+/// the full-size iframe style. All content is created through DOM APIs, so
+/// filenames/URLs are never parsed as HTML.
+(HtmlDocument, Element) _initializeNewWindow(Object popup) {
+  final HtmlDocument doc =
+      js_util.getProperty<Object?>(popup, 'document') as HtmlDocument;
+  final Element html = doc.documentElement!;
+  Element? head = doc.head;
+  Element? body = doc.body;
+  if (head == null) {
+    head = doc.createElement('head');
+    html.append(head);
+  }
+  if (body == null) {
+    body = doc.createElement('body');
+    html.append(body);
+  }
+  head.nodes.clear();
+  body.nodes.clear();
+  head.append(doc.createElement('style')
+    ..text = 'html, body { padding: 0; margin: 0; } '
+        'iframe { width: 100%; height: 100%; border: 0;}');
+  return (doc, body);
+}
+
+/// `output('dataurlnewwindow')`: shows [dataUri] in an iframe of a popup.
+Object? openDataUrlNewWindow(String dataUri, String filename) {
+  final Object? popup = pdfWindowOpener();
+  if (popup != null) {
+    final (HtmlDocument doc, Element body) = _initializeNewWindow(popup);
+    body.append(doc.createElement('iframe')..setAttribute('src', dataUri));
+    doc.title = filename;
+  }
+  return popup;
+}
+
+/// `output('pdfjsnewwindow')`: opens the PDF.js viewer at [pdfJsUrl] in a
+/// popup and hands it the PDF's blob URL ([blobUrl]) once it has loaded.
+Object? openPdfJsNewWindow(
+    String pdfJsUrl, String filename, String Function() blobUrl) {
+  final Object? popup = pdfWindowOpener();
+  if (popup != null) {
+    final (HtmlDocument doc, Element body) = _initializeNewWindow(popup);
+    final String queryChar = pdfJsUrl.contains('?') ? '&' : '?';
+    final Element viewer = doc.createElement('iframe')
+      ..id = 'pdfViewer'
+      ..setAttribute('width', '500px')
+      ..setAttribute('height', '400px')
+      ..setAttribute(
+          'src',
+          '$pdfJsUrl${queryChar}file=&downloadName='
+              '${Uri.encodeComponent(filename)}');
+    viewer.onLoad.listen((_) {
+      doc.title = filename;
+      final Object? contentWindow =
+          js_util.getProperty<Object?>(viewer, 'contentWindow');
+      final Object? app = contentWindow == null
+          ? null
+          : js_util.getProperty<Object?>(contentWindow, 'PDFViewerApplication');
+      // jsPDF throws a TypeError here when the page is not a PDF.js viewer.
+      if (app != null) {
+        js_util.callMethod<Object?>(app, 'open', <Object?>[blobUrl()]);
+      }
+    });
+    body.append(viewer);
+  }
+  return popup;
+}
+
+/// `output('pdfobjectnewwindow')`: loads PDFObject in a popup (from
+/// `options['pdfObjectUrl']`, or the pinned cdnjs build with Subresource
+/// Integrity) and embeds the PDF ([dataUrl]) with [options] once loaded.
+Object? openPdfObjectNewWindow(
+    Map<String, Object?> options, String Function() dataUrl) {
+  final Object? customUrl = options['pdfObjectUrl'];
+  final bool useDefaultUrl =
+      customUrl == null || customUrl == '' || customUrl == false;
+  final Object? popup = pdfWindowOpener();
+  if (popup != null) {
+    final (HtmlDocument doc, Element body) = _initializeNewWindow(popup);
+    final Element script = doc.createElement('script')
+      ..setAttribute(
+          'src', useDefaultUrl ? _pdfObjectDefaultUrl : customUrl.toString());
+    if (useDefaultUrl) {
+      script
+        ..setAttribute('integrity', _pdfObjectIntegrity)
+        ..setAttribute('crossorigin', 'anonymous');
+    }
+    script.onLoad.listen((_) {
+      final Object? pdfObject =
+          js_util.getProperty<Object?>(popup, 'PDFObject');
+      js_util.callMethod<Object?>(
+          pdfObject!, 'embed', <Object?>[dataUrl(), js_util.jsify(options)]);
+    });
+    body.append(script);
+  }
+  return popup;
 }
 
 Uint8List _rgbaToPng(Uint8ClampedList rgba, int width, int height) {

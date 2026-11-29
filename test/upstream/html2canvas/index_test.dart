@@ -8,14 +8,15 @@
 // `Element` attached to a document, clones it into the live DOM and builds
 // the `CanvasRenderer` internally, and Dart has no module mocking to
 // intercept those collaborators. On the VM `html2canvas()` is a stub that
-// throws `UnsupportedError`.
+// throws `UnsupportedError`. The four cases run in Chrome, observing the same
+// facts through the port's API (log, painted Context2D, clone container), in
+// test/browser/upstream/html2canvas_index_browser_test.dart.
 library;
 
 import 'package:test/test.dart';
 
-const String _skip = 'html2canvas() needs a browser DOM (dart:html) and '
-    'jest module mocks of DocumentCloner/parseTree/CanvasRenderer to observe '
-    'the RenderConfigurations; Dart cannot mock those collaborators';
+const String _skip = 'html2canvas() needs a browser DOM (dart:html); ported '
+    'to Chrome in test/browser/upstream/html2canvas_index_browser_test.dart';
 
 void main() {
   group('html2canvas', () {
@@ -24,9 +25,7 @@ void main() {
     test('should have transparent background with backgroundColor: null', () {},
         skip: _skip);
 
-    test('should use existing canvas when given as option', () {},
-        skip: '$_skip; also the port renders into a jsPDF Context2D, there '
-            'is no `canvas` option');
+    test('should use existing canvas when given as option', () {}, skip: _skip);
 
     test('should not remove cloned window when removeContainer: false', () {},
         skip: _skip);

@@ -73,8 +73,13 @@ Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
 ### Compatibility with jsPDF
 - The jsPDF test suite (52 spec files) and the html2canvas unit tests are
   ported to `test/upstream/`. Generated PDFs are compared line by line with
-  jsPDF's reference PDFs; 631 cases pass, 36 are skipped (browser-only APIs,
-  or disabled upstream).
+  jsPDF's reference PDFs, on the VM and in Chrome (dart2js); the
+  browser-only cases (Blob, new-window outputs, canvas/`<img>` images,
+  `html()` with the DOM) run in Chrome. Only the cases disabled upstream and
+  the Node.js permission tests are skipped.
+- New outputs `dataurlnewwindow`, `pdfjsnewwindow` and `pdfobjectnewwindow`
+  (popup content built with DOM calls, SRI for the default pdfobject URL),
+  `getBlob()`, `JsPdfOptions.lineWidth`.
 - The output now follows jsPDF's object order and formatting (images,
   AcroForm fields, annotations, encryption dictionary, Context2D drawing
   operators, display mode, number formatting), and the jsPDF API gaps found
