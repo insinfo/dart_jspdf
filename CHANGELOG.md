@@ -80,6 +80,8 @@ Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
 - New outputs `dataurlnewwindow`, `pdfjsnewwindow` and `pdfobjectnewwindow`
   (popup content built with DOM calls, SRI for the default pdfobject URL),
   `getBlob()`, `JsPdfOptions.lineWidth`.
+- Embedded TrueType subsets are named with a deterministic subset tag
+  (`ABCDEF+Name`, PDF 32000-1 9.6.4), which jsPDF omits.
 - `JsPdf.apiEvents` (jsPDF `jsPDF.API.events`) and the `addFonts` event:
   register fonts or other plugin hooks once for every new document.
 - The output now follows jsPDF's object order and formatting (images,

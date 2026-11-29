@@ -187,6 +187,10 @@ void writeIdentityHFont({
 
   // Codifica o subconjunto da fonte
   final encodedData = metadata.subset.encode(metadata.glyIdsUsed, 1);
+  // PDF 32000-1, 9.6.4: a font subset's name starts with a tag of six
+  // uppercase letters and `+` (jsPDF omits it).
+  final String subsetName =
+      '${subsetTag(font.fontName, metadata.glyIdsUsed)}+${toPDFName(font.fontName)}';
   final pdfOutput = String.fromCharCodes(encodedData);
 
   // Font table stream
@@ -204,7 +208,7 @@ void writeIdentityHFont({
   final fontDescriptor = newObject();
   out('<<');
   out('/Type /FontDescriptor');
-  out('/FontName /${toPDFName(font.fontName)}');
+  out('/FontName /$subsetName');
   out('/FontFile2 $fontTable 0 R');
   out('/FontBBox ${PDFObject.convert(metadata.bbox)}');
   out('/Flags ${metadata.flags}');
@@ -220,7 +224,7 @@ void writeIdentityHFont({
   final descendantFont = newObject();
   out('<<');
   out('/Type /Font');
-  out('/BaseFont /${toPDFName(font.fontName)}');
+  out('/BaseFont /$subsetName');
   out('/FontDescriptor $fontDescriptor 0 R');
   out('/W ${PDFObject.convert(widths)}');
   out('/CIDToGIDMap /Identity');
@@ -241,7 +245,7 @@ void writeIdentityHFont({
   out('/Type /Font');
   out('/Subtype /Type0');
   out('/ToUnicode $cmap 0 R');
-  out('/BaseFont /${toPDFName(font.fontName)}');
+  out('/BaseFont /$subsetName');
   out('/Encoding /${font.encoding}');
   out('/DescendantFonts [$descendantFont 0 R]');
   out('>>');
@@ -372,4 +376,26 @@ Map<String, dynamic> processUtf8Text({
   }
 
   return {'text': result, 'isHex': true};
+}
+
+/// Deterministic six-letter subset tag (`A`-`Z`) for the subset of
+/// [fontName] made of [glyphIds]: the same document always gets the same
+/// tag, on the VM and with dart2js (all intermediate values stay below 2^53).
+String subsetTag(String fontName, Iterable<int> glyphIds) {
+  int h = 17;
+  void mix(int v) => h = (h * 31 + (v & 0xffff)) % 2147483647;
+  for (final int c in fontName.codeUnits) {
+    mix(c);
+  }
+  final List<int> ids = glyphIds.toSet().toList()..sort();
+  for (final int id in ids) {
+    mix(id);
+  }
+  final StringBuffer tag = StringBuffer();
+  for (int i = 0; i < 6; i++) {
+    tag.writeCharCode(65 + h % 26);
+    h ~/= 26;
+    if (h == 0) h = 7919 * (i + 1);
+  }
+  return tag.toString();
 }

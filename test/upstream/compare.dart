@@ -59,9 +59,19 @@ void comparePdf(String actual, String expectedFile, [String? suite]) {
   if (!upstreamFileExists('reference/$expectedFile')) {
     fail("Error loading 'reference/$expectedFile'");
   }
-  final String expected =
+  String expected =
       resetFile(_trim(loadBinaryResource('reference/$expectedFile')));
-  final String got = resetFile(_trim(actual));
+  String got = resetFile(_trim(actual));
+  final String untagged = untagFontSubsets(got);
+  if (untagged != got) {
+    // Intentional difference: the port names embedded font subsets with a
+    // tag (`ABCDEF+Name`, PDF 32000-1 9.6.4), which jsPDF omits. The tag is
+    // removed, and the xref offsets (shifted by 7 bytes per name) are
+    // checked on the actual file and then masked.
+    expectValidXref(got);
+    got = _maskXref(untagged);
+    expected = _maskXref(expected);
+  }
   if (environmentVariable('JSPDF_WRITE_ACTUAL') == '1' && got != expected) {
     writeActualOutput(
         expectedFile, got.codeUnits.map((int c) => c & 0xff).toList());
@@ -73,6 +83,36 @@ void comparePdf(String actual, String expectedFile, [String? suite]) {
   }
   fail('reference/$expectedFile differs '
       '(${a.length} lines, expected ${e.length}):\n${_diff(a, e)}');
+}
+
+final RegExp _subsetTag = RegExp(r'(/(?:FontName|BaseFont) ?/)[A-Z]{6}\+');
+
+/// Removes the subset tags of font names (`/BaseFont /ABCDEF+Name`).
+String untagFontSubsets(String pdf) =>
+    pdf.replaceAllMapped(_subsetTag, (Match m) => m[1]!);
+
+String _maskXref(String pdf) => pdf
+    .replaceAll(RegExp(r'^\d{10} 00000 n ?$', multiLine: true), '<offset> n')
+    .replaceAll(RegExp(r'startxref\r?\n\d+'), 'startxref\n<offset>');
+
+/// Every in-use xref entry of [pdf] points at its `n 0 obj` line.
+void expectValidXref(String pdf) {
+  final int xref = pdf.lastIndexOf('\nxref\n');
+  expect(xref, greaterThan(0), reason: 'xref table');
+  final List<String> lines = pdf.substring(xref + 1).split('\n');
+  final List<String> range = lines[1].split(' ');
+  final int first = int.parse(range[0]);
+  final int count = int.parse(range[1]);
+  for (int i = 0; i < count; i++) {
+    final String entry = lines[2 + i];
+    if (!entry.contains(' n')) continue;
+    final int offset = int.parse(entry.substring(0, 10));
+    expect(pdf.startsWith('${first + i} 0 obj', offset), isTrue,
+        reason: 'xref entry ${first + i} at $offset');
+  }
+  final int startxref =
+      int.parse(RegExp(r'startxref\r?\n(\d+)').firstMatch(pdf)!.group(1)!);
+  expect(startxref, xref + 1, reason: 'startxref');
 }
 
 bool _listEquals(List<String> a, List<String> b) {

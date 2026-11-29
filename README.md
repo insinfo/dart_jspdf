@@ -231,7 +231,9 @@ The output matches jsPDF's reference PDFs (its test suite is ported to
   specification requires.
 - `comment()` writes a real PDF comment (`%text`), CR bytes in strings are
   escaped, Unicode document properties are written as UTF-16BE, and
-  `/CapHeight` and internal link offsets are scaled correctly.
+  `/CapHeight` and internal link offsets are scaled correctly, and embedded
+  font subsets carry the subset tag (`ABCDEF+Name`) the PDF specification
+  requires.
 - Context2D keeps fractional font sizes, converts `in`/`cm`/`mm`/`pc`, keeps
   exact geometry under skew and rotation, and adds gradients, patterns,
   blurred shadows, alpha and compositing operators that jsPDF ignores.

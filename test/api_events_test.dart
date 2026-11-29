@@ -25,7 +25,8 @@ void main() {
         ..setFont('Roboto')
         ..text('Olá', 10, 10);
       expect(doc.getFont().fontName, 'Roboto');
-      expect(doc.output() as String, contains('/BaseFont /Roboto'));
+      expect(doc.output() as String,
+          matches(RegExp(r'/BaseFont /[A-Z]{6}\+Roboto')));
     }
     expect(calls, 2);
   });
