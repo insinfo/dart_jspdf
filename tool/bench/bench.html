@@ -1,0 +1,37 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body>
+<script src="jspdf.umd.min.js"></script>
+<script src="svg2pdf.umd.min.js"></script>
+<script>
+const RUNS = 5, WARMUP = 2;
+async function bytes(u){ return new Uint8Array(await (await fetch(u)).arrayBuffer()); }
+function b64(u8){ let s=''; for (let i=0;i<u8.length;i+=0x8000) s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000)); return btoa(s); }
+async function runJsBench(){
+  const { jsPDF } = window.jspdf;
+  const roboto = b64(await bytes('Roboto-Regular.ttf'));
+  const png = await bytes('big.png'), jpg = await bytes('photo.jpg');
+  const svgText = await (await fetch('chart.svg')).text();
+  const svgEl = new DOMParser().parseFromString(svgText, 'image/svg+xml').documentElement;
+  function textDoc(compress){ const d=new jsPDF({unit:'mm',format:'a4',compress}); for(let p=0;p<50;p++){ for(let i=0;i<60;i++) d.text('Line '+i+' of page '+p+' lorem ipsum dolor sit amet, consectetur', 10, 10+i*4.5); if(p<49) d.addPage(); } return d.output(); }
+  const W = {
+    text: async () => textDoc(false),
+    textCompressed: async () => textDoc(true),
+    shapes: async () => { const d=new jsPDF({unit:'mm',format:'a4'}); for(let i=0;i<20000;i++){ if(i%100==0) d.setFillColor(i%255,(i*7)%255,(i*13)%255); d.rect((i%40)*5,(Math.floor(i/40)%55)*5,4,4,'F'); if(i%2000==1999) d.addPage(); } for(let i=0;i<5000;i++) d.line(i%200,(i*3)%290,(i*7)%200,(i*11)%290); return d.output(); },
+    ttf: async () => { const d=new jsPDF({unit:'mm',format:'a4'}); d.addFileToVFS('Roboto-Regular.ttf',roboto); d.addFont('Roboto-Regular.ttf','Roboto','normal'); d.setFont('Roboto'); for(let p=0;p<20;p++){ for(let i=0;i<40;i++) d.text('Olá ünïcödé — ação ñ ß Ωμέγα Привет '+i, 10, 10+i*6.5); if(p<19) d.addPage(); } return d.output(); },
+    png: async () => { const d=new jsPDF({unit:'mm',format:'a4'}); for(let i=0;i<10;i++){ d.addImage(png,'PNG',10,10,160,120,'img'+i); if(i<9) d.addPage(); } return d.output(); },
+    jpeg: async () => { const d=new jsPDF({unit:'mm',format:'a4'}); for(let i=0;i<10;i++){ d.addImage(jpg,'JPEG',10,10,160,120,'img'+i); if(i<9) d.addPage(); } return d.output(); },
+    svg: async () => { const d=new jsPDF({unit:'mm',format:'a4'}); for(let i=0;i<10;i++){ await d.svg(svgEl,{x:0,y:0,width:200,height:100}); if(i<9) d.addPage(); } return d.output(); },
+  };
+  const only = new URLSearchParams(location.search).get('only');
+  for (const [name, fn] of Object.entries(W)) {
+    if (only && only !== name) continue;
+    let size = 0; const times = [];
+    for (let r=0;r<WARMUP+RUNS;r++){ const t0=performance.now(); const out=await fn(); const t=performance.now()-t0; size=out.length; if(r>=WARMUP) times.push(t); }
+    times.sort((a,b)=>a-b);
+    console.log('BENCH js '+name+' '+times[Math.floor(RUNS/2)].toFixed(1)+' ms '+size+' bytes');
+  }
+  console.log('BENCH_DONE');
+}
+const impl = new URLSearchParams(location.search).get('impl');
+if (impl === 'js') runJsBench().catch(e => console.log('BENCH_ERROR '+e));
+else { const s=document.createElement('script'); s.src='bench.dart.js'; document.body.appendChild(s); }
+</script></body></html>
