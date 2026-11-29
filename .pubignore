@@ -1,0 +1,14 @@
+# When present, .pubignore replaces .gitignore for `dart pub publish`.
+.dart_tool/
+.local-chrome/
+build/
+build_test/
+codigo_mesclado.dart.txt
+pubspec.lock
+
+# Reference sources used only during the port (not part of the package).
+referencias/
+
+# Internal development material.
+tool/
+test/assets/webp/generate_fixtures.py

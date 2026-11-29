@@ -1,3 +1,6 @@
+// Public fields expose the parsed table classes, which stay private.
+// ignore_for_file: library_private_types_in_public_api
+
 /// Parser TrueType Font (TTF) para embedding em PDF.
 ///
 /// Decodifica o conteúdo binário de um arquivo TTF,
@@ -5,6 +8,7 @@
 /// e prepara dados para embedding em documentos PDF.
 ///
 /// Portado de libs/ttffont.js do jsPDF.
+library;
 
 import 'dart:math';
 
@@ -528,12 +532,22 @@ class _CmapEntry {
     subtable.writeUInt16(searchRange);
     subtable.writeUInt16(entrySelectr);
     subtable.writeUInt16(rangeShift);
-    for (final code in endCodes) subtable.writeUInt16(code);
+    for (final code in endCodes) {
+      subtable.writeUInt16(code);
+    }
     subtable.writeUInt16(0);
-    for (final code in startCodes) subtable.writeUInt16(code);
-    for (final d in deltas) subtable.writeUInt16(d);
-    for (final o in rangeOffsets) subtable.writeUInt16(o);
-    for (final id in glyphIDs) subtable.writeUInt16(id);
+    for (final code in startCodes) {
+      subtable.writeUInt16(code);
+    }
+    for (final d in deltas) {
+      subtable.writeUInt16(d);
+    }
+    for (final o in rangeOffsets) {
+      subtable.writeUInt16(o);
+    }
+    for (final id in glyphIDs) {
+      subtable.writeUInt16(id);
+    }
 
     return {
       'charMap': charMap,
@@ -580,7 +594,11 @@ class _CmapTable extends _TtfTable {
     return 0;
   }
 
+  // Mantido do original (ttffont.js); o subset atual preserva a numeração
+  // de glifos e reaproveita a tabela cmap original.
+  // ignore: unused_element
   static Map<String, dynamic> encode(Map<int, int> charmap,
+      // ignore: unused_element_parameter, unused_element
       [String encoding = 'unicode']) {
     final result = _CmapEntry.encodeUnicode(charmap);
     final table = TtfData();
@@ -649,12 +667,21 @@ class _OS2Table extends _TtfTable {
     data.readUInt16(); // weightClass
     data.readUInt16(); // widthClass
     data.readShort(); // type
-    for (var i = 0; i < 8; i++) data.readShort(); // subscript/superscript
+    for (var i = 0; i < 8; i++) {
+      // subscript/superscript
+      data.readShort();
+    }
     data.readShort(); // yStrikeoutSize
     data.readShort(); // yStrikeoutPosition
     familyClass = data.readShort();
-    for (var i = 0; i < 10; i++) data.readByte(); // panose
-    for (var i = 0; i < 4; i++) data.readInt(); // charRange
+    for (var i = 0; i < 10; i++) {
+      // panose
+      data.readByte();
+    }
+    for (var i = 0; i < 4; i++) {
+      // charRange
+      data.readInt();
+    }
     data.readString(4); // vendorID
     data.readShort(); // selection
     data.readShort(); // firstCharIndex
@@ -665,7 +692,10 @@ class _OS2Table extends _TtfTable {
       lineGap = data.readShort();
       data.readShort(); // winAscent
       data.readShort(); // winDescent
-      for (var i = 0; i < 2; i++) data.readInt(); // codePageRange
+      for (var i = 0; i < 2; i++) {
+        // codePageRange
+        data.readInt();
+      }
       if (version > 1) {
         xHeight = data.readShort();
         capHeight = data.readShort();
@@ -1036,13 +1066,13 @@ class _GlyfTable extends _TtfTable {
 
   Map<String, dynamic> encodeGlyphs(
       Map<int, _Glyph?> glyphs, List<int> mapping, Map<int, int> old2new) {
-    var table = <int>[];
+    final table = <int>[];
     final offsets = <int>[];
     for (final id in mapping) {
       final glyph = glyphs[id];
       offsets.add(table.length);
       if (glyph != null) {
-        table = [...table, ...glyph.encode(old2new)];
+        table.addAll(glyph.encode(old2new));
       }
     }
     offsets.add(table.length);
@@ -1106,26 +1136,14 @@ class _Subset {
 
   List<int> encode(List<int> glyIDs, int indexToLocFormat) {
     final normalizedGlyphIds = <int>{0, ...glyIDs}.toList()..sort();
-    final cmap = _CmapTable.encode(generateCmap(), 'unicode');
     final glyphs = glyphsFor(normalizedGlyphIds);
-    final old2new = <int, int>{0: 0};
-    final charMapData = cmap['charMap'] as Map<int, Map<String, int>>;
-    for (final ids in charMapData.values) {
-      old2new[ids['old']!] = ids['new']!;
-    }
-    var nextGlyphID = cmap['maxGlyphID'] as int;
-    for (final oldID in glyphs.keys.toList()..sort()) {
-      if (!old2new.containsKey(oldID)) {
-        old2new[oldID] = nextGlyphID++;
-      }
-    }
-    final new2old = <int, int>{};
-    for (final e in old2new.entries) {
-      new2old[e.value] = e.key;
-    }
-    final newIDs = new2old.keys.toList()..sort();
-    final oldIDs = newIDs.map((id) => new2old[id]!).toList();
-    final glyf = font.glyf.encodeGlyphs(glyphs, oldIDs, old2new);
+    // O PDF usa `/CIDToGIDMap /Identity` com os GIDs originais no conteúdo,
+    // e o `loca` gerado preserva a numeração original (glifos não usados
+    // ficam vazios). Portanto os glifos precisam ser gravados em ordem
+    // crescente de GID original e os componentes de glifos compostos
+    // (letras acentuadas) NÃO podem ser renumerados.
+    final oldIDs = glyphs.keys.toList()..sort();
+    final glyf = font.glyf.encodeGlyphs(glyphs, oldIDs, const <int, int>{});
     final loca = font.loca.encode(
       glyf['offsets'] as List<int>,
       oldIDs,

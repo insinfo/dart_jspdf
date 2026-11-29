@@ -1,11 +1,31 @@
 /// Plugin HTML — renderiza HTML para PDF.
 ///
-/// Na versão JS original, este módulo usa html2canvas para renderizar DOM para
-/// canvas. Neste porte, para cumprir a regra de zero dependências externas e
-/// compatibilidade Web/VM, o módulo implementa uma renderização textual HTML em
-/// Dart puro: tags de bloco, títulos, listas, quebras de linha e entidades.
-///
 /// Portado de modules/html.js do jsPDF (~1094 linhas).
+///
+/// Dois caminhos de renderização:
+///
+/// * **Web (DOM disponível)**: `html()` recebe um `Element` ou uma string
+///   HTML (sanitizada com um `NodeValidator`, no lugar do DOMPurify), clona a
+///   origem num container fora da tela (`toContainer`) e a pinta com o porte
+///   Dart do html2canvas (`lib/src/html2canvas`) diretamente no
+///   `doc.context2d`, com a escala `width / windowWidth` do html.js e
+///   `autoPaging`/`margin`/`x`/`y` repassados ao Context2D (`toContext2d`).
+/// * **VM / sem DOM (fallback)**: renderização textual em Dart puro — tags
+///   de bloco, títulos, listas, quebras de linha e entidades.
+///
+/// ```dart
+/// final doc = JsPdf();
+/// await doc.html('<h1>Olá</h1>', const HtmlToPdfOptions(
+///   width: 190, windowWidth: 800, margin: <double>[10, 10, 10, 10]));
+/// ```
+library;
+
+import '../html2canvas/core.dart';
+import '../html2canvas/platform/dom.dart' as dom;
+import '../jspdf.dart';
+import '../libs/font_face.dart';
+import 'context2d.dart';
+import 'fileloading.dart';
 
 /// Opções de configuração para renderização HTML → PDF.
 class HtmlToPdfOptions {
@@ -51,6 +71,24 @@ class HtmlToPdfOptions {
   /// Fator de altura de linha.
   final double lineHeightFactor;
 
+  /// Opções repassadas ao html2canvas (Web). `null` usa os padrões do
+  /// html.js (`allowTaint: true`, fundo `#ffffff`, escala calculada).
+  final Html2CanvasOptions? html2canvas;
+
+  /// Font faces CSS disponíveis para o texto renderizado (normalizadas com
+  /// [normalizeFontFace]); fontes `truetype` são carregadas e registradas
+  /// com `addFont`.
+  final List<FontFace>? fontFaces;
+
+  /// Documento de destino (jsPDF `options.jsPDF`); padrão: o `pdf` do worker.
+  final dynamic jsPDF;
+
+  /// Rolagem horizontal passada ao html2canvas.
+  final double? scrollX;
+
+  /// Rolagem vertical passada ao html2canvas.
+  final double? scrollY;
+
   const HtmlToPdfOptions({
     this.filename = 'file.pdf',
     this.margin = const [0, 0, 0, 0],
@@ -66,20 +104,35 @@ class HtmlToPdfOptions {
     this.callback,
     this.fontSize = 12,
     this.lineHeightFactor = 1.2,
+    this.html2canvas,
+    this.fontFaces,
+    this.jsPDF,
+    this.scrollX,
+    this.scrollY,
   });
+
+  /// Normaliza uma margem jsPDF (`num`, `[v, h]` ou `[t, r, b, l]`).
+  static List<double> normalizeMargin(dynamic margin) {
+    if (margin is num) {
+      final double m = margin.toDouble();
+      return <double>[m, m, m, m];
+    }
+    if (margin is List && margin.isNotEmpty) {
+      final List<double> v =
+          margin.map((dynamic e) => (e as num).toDouble()).toList();
+      if (v.length == 1) return <double>[v[0], v[0], v[0], v[0]];
+      if (v.length == 2 || v.length == 3) {
+        return <double>[v[0], v[1], v[0], v[1]];
+      }
+      return v.sublist(0, 4);
+    }
+    return <double>[0, 0, 0, 0];
+  }
 
   /// Cria uma nova instância com margem normalizada.
   HtmlToPdfOptions withNormalizedMargin() {
-    List<double> m;
-    if (margin.length == 1) {
-      m = [margin[0], margin[0], margin[0], margin[0]];
-    } else if (margin.length == 2) {
-      m = [margin[0], margin[1], margin[0], margin[1]];
-    } else if (margin.length >= 4) {
-      m = margin.sublist(0, 4);
-    } else {
-      m = [0, 0, 0, 0];
-    }
+    final List<double> m =
+        margin.length == 3 ? <double>[0, 0, 0, 0] : normalizeMargin(margin);
     return HtmlToPdfOptions(
       filename: filename,
       margin: m,
@@ -95,9 +148,29 @@ class HtmlToPdfOptions {
       callback: callback,
       fontSize: fontSize,
       lineHeightFactor: lineHeightFactor,
+      html2canvas: html2canvas,
+      fontFaces: fontFaces,
+      jsPDF: jsPDF,
+      scrollX: scrollX,
+      scrollY: scrollY,
     );
   }
+
+  /// Escala html2canvas: `width / windowWidth` quando ambos são dados.
+  double get scale => width != null && windowWidth != null && windowWidth! > 0
+      ? width! / windowWidth!
+      : 1.0;
 }
+
+/// Opções html2canvas padrão usadas pelo html.js em `toContext2d`.
+const Html2CanvasOptions jsPdfDefaultHtml2CanvasOptions = Html2CanvasOptions(
+  allowTaint: true,
+  backgroundColor: '#ffffff',
+  hasBackgroundColor: true,
+  imageTimeout: 15000,
+  removeContainer: true,
+  useCORS: false,
+);
 
 /// Linha textual extraída do HTML.
 class HtmlTextLine {
@@ -229,7 +302,32 @@ class HtmlWorker {
   /// Estado do worker.
   final HtmlWorkerState state;
 
+  /// Elemento DOM de origem (Web).
+  Object? _srcElement;
+
+  /// Canvas/imagem de origem (`from(canvas)`/`from(img)`), apenas guardados.
+  Object? _canvas;
+  Object? _img;
+
+  /// Container fora da tela criado por [toContainer] (Web).
+  dom.WorkerContainer? _container;
+
+  /// Documento resultante (após [toPdfAsync]).
+  dynamic _resultPdf;
+
   HtmlWorker({required this.pdf}) : state = HtmlWorkerState();
+
+  /// Documento de destino: `options.jsPDF` ou [pdf].
+  dynamic get targetPdf => state.options.jsPDF ?? pdf;
+
+  /// Elemento DOM de origem, se houver.
+  Object? get sourceElement => _srcElement;
+
+  /// Canvas de origem, se houver (`from(canvas)`).
+  Object? get sourceCanvas => _canvas;
+
+  /// Imagem de origem, se houver (`from(img)`).
+  Object? get sourceImage => _img;
 
   /// Define opções do worker.
   HtmlWorker set(HtmlToPdfOptions options) {
@@ -237,13 +335,75 @@ class HtmlWorker {
     return this;
   }
 
-  /// Define a origem HTML. Elementos DOM não são aceitos neste porte porque a
-  /// biblioteca precisa compilar também na Dart VM.
-  HtmlWorker from(dynamic source) {
-    if (source is! String) {
-      throw ArgumentError.value(source, 'source', 'Expected an HTML string.');
+  /// Define a margem (`num`, `[v, h]` ou `[t, r, b, l]`) e recalcula o
+  /// tamanho da página quando já calculado.
+  HtmlWorker setMargin(dynamic margin) {
+    final HtmlToPdfOptions o = state.options;
+    state.options = HtmlToPdfOptions(
+      filename: o.filename,
+      margin: HtmlToPdfOptions.normalizeMargin(margin),
+      enableLinks: o.enableLinks,
+      x: o.x,
+      y: o.y,
+      backgroundColor: o.backgroundColor,
+      imageType: o.imageType,
+      imageQuality: o.imageQuality,
+      autoPaging: o.autoPaging,
+      width: o.width,
+      windowWidth: o.windowWidth,
+      callback: o.callback,
+      fontSize: o.fontSize,
+      lineHeightFactor: o.lineHeightFactor,
+      html2canvas: o.html2canvas,
+      fontFaces: o.fontFaces,
+      jsPDF: o.jsPDF,
+      scrollX: o.scrollX,
+      scrollY: o.scrollY,
+    );
+    final PageSize? current = state.pageSize;
+    if (current != null) {
+      setPageSize(
+          pageWidth: current.width, pageHeight: current.height, k: current.k);
     }
-    state.sourceHtml = source;
+    return this;
+  }
+
+  /// Define a origem: string HTML, `Element` (Web), `CanvasElement` ou
+  /// `ImageElement`. [type] força `string`, `element`, `canvas` ou `img`.
+  ///
+  /// Na VM apenas strings são aceitas (renderização textual).
+  HtmlWorker from(dynamic source, [String? type]) {
+    final String resolvedType = type ??
+        (source is String
+            ? 'string'
+            : dom.isDomCanvas(source)
+                ? 'canvas'
+                : dom.isDomImage(source)
+                    ? 'img'
+                    : dom.isDomElement(source)
+                        ? 'element'
+                        : 'unknown');
+    switch (resolvedType) {
+      case 'string':
+        if (source is! String) {
+          throw ArgumentError.value(source, 'source', 'Expected a String.');
+        }
+        state.sourceHtml = source;
+        if (dom.isDomAvailable) _srcElement = dom.createElementFromHtml(source);
+        break;
+      case 'element':
+        _srcElement = source as Object;
+        break;
+      case 'canvas':
+        _canvas = source as Object;
+        break;
+      case 'img':
+        _img = source as Object;
+        break;
+      default:
+        throw ArgumentError.value(source, 'source',
+            'Unknown source type: expected an HTML string or a DOM element.');
+    }
     state.updateProgress(0.2, 'source');
     return this;
   }
@@ -268,14 +428,11 @@ class HtmlWorker {
     return m[0] > 0 || m[1] > 0 || m[2] > 0 || m[3] > 0;
   }
 
-  /// Calcula a escala para a conversão.
-  double calculateScale() {
-    final opt = state.options;
-    if (opt.width != null && opt.windowWidth != null) {
-      return opt.width! / opt.windowWidth!;
-    }
-    return 1.0;
-  }
+  /// Calcula a escala para a conversão (`width / windowWidth`).
+  double calculateScale() => state.options.scale;
+
+  /// Whether the DOM (html2canvas) path is used for the current source.
+  bool get usesDomRenderer => dom.isDomAvailable && _srcElement != null;
 
   /// Converte a origem HTML para linhas textuais renderizáveis.
   List<HtmlTextLine> toTextLines() {
@@ -289,8 +446,15 @@ class HtmlWorker {
     return state.lines;
   }
 
-  /// Renderiza a origem HTML no PDF usando texto e paginação básica.
+  /// Renderiza a origem HTML no PDF usando texto e paginação básica
+  /// (fallback síncrono, sem DOM) e chama `callback`.
   dynamic toPdf() {
+    _renderText();
+    state.options.callback?.call(pdf);
+    return pdf;
+  }
+
+  void _renderText() {
     final lines = state.lines.isEmpty ? toTextLines() : state.lines;
     final options = state.options.withNormalizedMargin();
     state.options = options;
@@ -328,8 +492,170 @@ class HtmlWorker {
     }
 
     state.updateProgress(0.5, 'pdf');
-    options.callback?.call(pdf);
-    return pdf;
+    _resultPdf = pdf;
+  }
+
+  /// Port of `Worker.toContainer`: clones the source element into an
+  /// off-screen overlay of width `windowWidth` (Web only).
+  Future<HtmlWorker> toContainer() async {
+    final Object? src = _srcElement;
+    if (src == null || !dom.isDomAvailable) {
+      throw StateError('Cannot duplicate - no source HTML.');
+    }
+    if (state.pageSize == null) _setPageSizeFromPdf();
+    final HtmlToPdfOptions options = state.options;
+    _container = dom.createWorkerContainer(
+      src,
+      width: options.width,
+      windowWidth: options.windowWidth,
+      backgroundColor: options.backgroundColor,
+    );
+    state.updateProgress(0.1, 'container');
+    return this;
+  }
+
+  /// Port of `Worker.toContext2d`: renders the container with html2canvas
+  /// into `pdf.context2d` (Web only).
+  Future<HtmlWorker> toContext2d() async {
+    if (_container == null || !_container!.isAttached) await toContainer();
+    final dom.WorkerContainer container = _container!;
+    final HtmlToPdfOptions options = state.options;
+    final dynamic doc = targetPdf;
+    final Context2D ctx = doc.context2d as Context2D;
+
+    final Html2CanvasOptions base =
+        options.html2canvas ?? jsPdfDefaultHtml2CanvasOptions;
+    final double? windowHeight =
+        base.windowHeight == null || base.windowHeight == 0
+            ? container.height
+            : base.windowHeight;
+    final Html2CanvasOptions h2c = base.copyWith(
+      scale: base.scale ?? options.scale,
+      scrollX: base.scrollX ?? options.scrollX ?? 0,
+      scrollY: base.scrollY ?? options.scrollY ?? 0,
+      windowHeight: windowHeight,
+    );
+
+    ctx.autoPaging = options.autoPaging ?? true;
+    ctx.posX = options.x;
+    ctx.posY = options.y;
+    ctx.margin = options.margin;
+    final List<NormalizedFontFace>? fontFaces =
+        options.fontFaces?.map(normalizeFontFace).toList();
+    ctx.fontFaces = fontFaces;
+    if (fontFaces != null) await _registerFontFaces(doc, fontFaces);
+
+    ctx.save(true);
+    try {
+      await dom.html2canvas(container.container, ctx, h2c);
+    } finally {
+      ctx.restore(true);
+      h2c.onrendered?.call(null);
+      container.remove();
+    }
+    state.updateProgress(0.5, 'context2d');
+    _resultPdf = doc;
+    return this;
+  }
+
+  Future<void> _registerFontFaces(
+      dynamic doc, List<NormalizedFontFace> fontFaces) async {
+    for (final NormalizedFontFace font in fontFaces) {
+      FontFaceSrc? src;
+      for (final FontFaceSrc candidate in font.src) {
+        if (candidate.format == 'truetype') {
+          src = candidate;
+          break;
+        }
+      }
+      if (src == null) continue;
+      try {
+        bool exists = false;
+        try {
+          exists = doc.existsFileInVFS(src.url) as bool;
+        } catch (_) {
+          exists = false;
+        }
+        if (!exists) {
+          final String? data =
+              await pdfLoadFileAsync(src.url, allowFsRead: allowFsReadOf(doc));
+          if (data == null) continue;
+          doc.addFileToVFS(src.url, data);
+        }
+        doc.addFont(src.url, font.fontRef.name, fontStyle: font.fontRef.style);
+      } catch (_) {
+        // Font could not be loaded/registered: rendering falls back.
+      }
+    }
+  }
+
+  void _setPageSizeFromPdf() {
+    final double width = _callPdfNumber('getPageWidth', fallback: 595.28);
+    final double height = _callPdfNumber('getPageHeight', fallback: 841.89);
+    double k = 1;
+    try {
+      final dynamic factor = targetPdf.scaleFactor;
+      if (factor is num) k = factor.toDouble();
+    } catch (_) {
+      k = 1;
+    }
+    setPageSize(pageWidth: width, pageHeight: height, k: k);
+  }
+
+  /// Port of `Worker.toPdf`: DOM rendering on the Web (html2canvas into
+  /// `context2d`), textual fallback otherwise. Does not call `callback`.
+  Future<dynamic> toPdfAsync() async {
+    if (usesDomRenderer) {
+      await toContext2d();
+    } else {
+      _renderText();
+    }
+    return _resultPdf ?? targetPdf;
+  }
+
+  /// Port of `Worker.toCanvas` — not available: the html2canvas port paints
+  /// into the PDF `Context2D`, not into an HTML canvas.
+  Future<HtmlWorker> toCanvas() => Future<HtmlWorker>.error(UnsupportedError(
+      'toCanvas is not supported: html() renders into doc.context2d.'));
+
+  /// Port of `Worker.toImg` — not available (see [toCanvas]).
+  Future<HtmlWorker> toImg() => Future<HtmlWorker>.error(UnsupportedError(
+      'toImg is not supported: html() renders into doc.context2d.'));
+
+  /// Port of `Worker.to(target)`.
+  Future<dynamic> to(String target) {
+    switch (target) {
+      case 'container':
+        return toContainer();
+      case 'canvas':
+        return toCanvas();
+      case 'img':
+        return toImg();
+      case 'pdf':
+        return toPdfAsync();
+    }
+    return Future<dynamic>.error(ArgumentError.value(target, 'target'));
+  }
+
+  /// Port of `Worker.doCallback`: renders (if needed) and calls `callback`.
+  Future<dynamic> doCallback() async {
+    final dynamic result = _resultPdf ?? await toPdfAsync();
+    state.options.callback?.call(result);
+    return result;
+  }
+
+  /// Port of `Worker.outputPdf`: renders (if needed) and returns
+  /// `pdf.output(type)`.
+  Future<dynamic> outputPdf([String? type]) async {
+    final dynamic result = _resultPdf ?? await toPdfAsync();
+    return Function.apply(result.output, <dynamic>[if (type != null) type]);
+  }
+
+  /// Port of `Worker.save`: renders (if needed) and saves the PDF.
+  Future<dynamic> saveAsync([String? filename]) async {
+    final dynamic result = _resultPdf ?? await toPdfAsync();
+    return Function.apply(
+        result.save, <dynamic>[filename ?? state.options.filename]);
   }
 
   /// Executa o fluxo completo: from() deve ter sido chamado antes.
@@ -375,10 +701,42 @@ class HtmlWorker {
   }
 }
 
-/// API direta semelhante ao plugin JS: renderiza [source] no [pdf].
+/// API direta semelhante ao plugin JS: renderiza [source] no [pdf] com o
+/// renderizador textual (síncrono; funciona na VM e na Web).
 dynamic html(dynamic pdf, String source,
     {HtmlToPdfOptions options = const HtmlToPdfOptions()}) {
   return HtmlWorker(pdf: pdf).set(options).from(source).toPdf();
+}
+
+/// Port of `jsPDF.html(src, options)`: renders [source] (HTML string or DOM
+/// element) into [pdf] and completes after `options.callback` ran.
+///
+/// On the Web the html2canvas port paints into `pdf.context2d`; without a
+/// DOM (VM) strings fall back to the textual renderer.
+Future<dynamic> htmlAsync(dynamic pdf, Object source,
+    {HtmlToPdfOptions options = const HtmlToPdfOptions()}) {
+  return HtmlWorker(pdf: pdf).set(options).from(source).doCallback();
+}
+
+/// Creates a worker for promise-style use (jsPDF `options.worker: true`).
+HtmlWorker htmlWorker(dynamic pdf,
+        {HtmlToPdfOptions options = const HtmlToPdfOptions()}) =>
+    HtmlWorker(pdf: pdf).set(options);
+
+/// `html()` available directly on [JsPdf] (jsPDF API).
+extension JsPdfHtml on JsPdf {
+  /// Renders [source] (HTML string or, on the Web, a DOM element) into this
+  /// document. See [htmlAsync].
+  Future<JsPdf> html(Object source,
+      [HtmlToPdfOptions options = const HtmlToPdfOptions()]) async {
+    await htmlAsync(this, source, options: options);
+    return this;
+  }
+
+  /// Returns an [HtmlWorker] bound to this document.
+  HtmlWorker htmlWorker(
+          [HtmlToPdfOptions options = const HtmlToPdfOptions()]) =>
+      HtmlWorker(pdf: this).set(options);
 }
 
 /// Extrai linhas textuais de um HTML simples sem usar DOM.

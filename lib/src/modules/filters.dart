@@ -57,7 +57,7 @@ String ascii85Encode(String a) {
     result.removeLast();
   }
 
-  return String.fromCharCodes(result) + '~>';
+  return '${String.fromCharCodes(result)}~>';
 }
 
 /// Decodes an ASCII85-encoded string.

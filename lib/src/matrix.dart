@@ -23,13 +23,13 @@ class PdfMatrix {
     double tx = 0,
     double ty = 0,
   ]) : _m = [
-         sx.isNaN ? 1 : sx,
-         shy.isNaN ? 0 : shy,
-         shx.isNaN ? 0 : shx,
-         sy.isNaN ? 1 : sy,
-         tx.isNaN ? 0 : tx,
-         ty.isNaN ? 0 : ty,
-       ];
+          sx.isNaN ? 1 : sx,
+          shy.isNaN ? 0 : shy,
+          shx.isNaN ? 0 : shx,
+          sy.isNaN ? 1 : sy,
+          tx.isNaN ? 0 : tx,
+          ty.isNaN ? 0 : ty,
+        ];
 
   // --- Accessors sx/shy/shx/sy/tx/ty ---
 

@@ -4,6 +4,7 @@
 /// ao documento PDF para navegação.
 ///
 /// Portado de modules/outline.js do jsPDF.
+library;
 
 import '../utils.dart';
 
@@ -52,16 +53,28 @@ class PdfOutline {
   /// [objectIdAssigner] deve retornar um ID de objeto novo para cada chamada.
   /// [pageObjIdLookup] retorna o objId para um dado pageNumber.
   /// [pageHeight] é a altura da página (para coordenadas verticais).
+  /// [destinationTop], quando informado, retorna a coordenada vertical
+  /// (já formatada) do destino de cada página, substituindo [pageHeight].
+  /// [stringEncryptor] criptografa o título de cada item (documentos
+  /// protegidos), recebendo o texto e o número do objeto.
   String render({
     required int Function() objectIdAssigner,
     required int Function(int pageNumber) pageObjIdLookup,
     required double pageHeight,
+    String Function(int pageNumber)? destinationTop,
+    String Function(String text, int objectId)? stringEncryptor,
   }) {
-    final sb = StringBuffer();
+    final StringBuffer sb = StringBuffer();
 
     _genIds(root, objectIdAssigner);
     _renderRoot(sb, root);
-    _renderItems(sb, root, pageObjIdLookup, pageHeight);
+    _renderItems(
+      sb,
+      root,
+      pageObjIdLookup,
+      destinationTop ?? (int _) => pageHeight.toStringAsFixed(2),
+      stringEncryptor,
+    );
 
     return sb.toString();
   }
@@ -91,14 +104,18 @@ class PdfOutline {
     StringBuffer sb,
     OutlineNode node,
     int Function(int) pageObjIdLookup,
-    double pageHeight,
+    String Function(int pageNumber) destinationTop,
+    String Function(String text, int objectId)? stringEncryptor,
   ) {
     for (var i = 0; i < node.children.length; i++) {
       final item = node.children[i];
       sb.writeln();
       sb.writeln('${item.id} 0 obj');
       sb.writeln('<<');
-      sb.writeln('/Title (${pdfEscape(item.title)})');
+      final String title = stringEncryptor == null
+          ? item.title
+          : stringEncryptor(item.title, item.id);
+      sb.writeln('/Title (${pdfEscape(title)})');
       sb.writeln('/Parent ${node.id} 0 R');
 
       if (i > 0) {
@@ -118,17 +135,17 @@ class PdfOutline {
       }
 
       if (item.options != null && item.options!.containsKey('pageNumber')) {
-        final pageNum = item.options!['pageNumber'] as int;
-        final objId = pageObjIdLookup(pageNum);
-        sb.writeln('/Dest [$objId 0 R /XYZ 0 ${pageHeight.toStringAsFixed(2)} 0]');
+        final int pageNum = item.options!['pageNumber'] as int;
+        final int objId = pageObjIdLookup(pageNum);
+        sb.writeln('/Dest [$objId 0 R /XYZ 0 ${destinationTop(pageNum)} 0]');
       }
 
       sb.writeln('>>');
       sb.writeln('endobj');
     }
 
-    for (final child in node.children) {
-      _renderItems(sb, child, pageObjIdLookup, pageHeight);
+    for (final OutlineNode child in node.children) {
+      _renderItems(sb, child, pageObjIdLookup, destinationTop, stringEncryptor);
     }
   }
 

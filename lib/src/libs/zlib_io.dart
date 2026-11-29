@@ -1,7 +1,7 @@
 import 'dart:io' as io;
 import 'dart:typed_data';
 
-export 'zlib.dart' show adler32, zlibDecode, zlibEncodeStored;
+export 'zlib.dart' show adler32, zlibDecode, zlibEncode, zlibEncodeStored;
 
 class ZLibCodec {
   final int level;

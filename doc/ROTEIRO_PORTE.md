@@ -189,90 +189,58 @@ lib/
 | `test/new_modules_test.dart` | xmp_metadata, filters, rgba_support, bmp_support, bmp_decoder, canvas, context2d.applyAttribute | 37 |
 | **Total** | | **282** |
 
-### Análise do original em `referencias/` — lacunas de porte
+### Fase 7 — Porte completo dos módulos restantes ✅ CONCLUÍDA (2026-11-28)
 
-Análise realizada em 2026-04-26 contra `referencias/jsPDF-master/src` e `referencias/html2canvas-master/src`. A pasta `referencias/` continua sendo apenas fonte de comparação: o runtime do pacote Dart não deve depender dela.
+Todos os módulos de `referencias/jsPDF-master/src` e o núcleo de `referencias/html2canvas-master/src` foram portados. Nada em runtime depende de `referencias/`.
 
-#### Módulos jsPDF originais ainda sem porte dedicado
+| Original JS | Dart | Observações |
+|---|---|---|
+| `jspdf.js` (API pública) | `jspdf.dart`, `pdf_document.dart`, `pattern.dart` | Paths (`lines`, `curveTo`, `clip*`, `fill*`), páginas (`insertPage`, `movePage`, `deletePage`, `getPageInfo`), Form XObjects, shading/tiling patterns, `advancedAPI`, opções completas de `text()` (align, maxWidth, angle, renderingMode, R2L, `preProcessText`/`postProcessText`), métricas reais (`getStringUnitWidth`, `getTextDimensions`). Eventos de build (`buildDocument`, `putPage`, `putResources`, `postPutResources`, `putCatalog`), `registerResource`, `pluginData`, `markFontUsed`. |
+| `modules/annotations.js`, `outline.js`, `viewerpreferences.js`, `total_pages.js`, `cell.js`, `autoprint.js`, `javascript.js` | módulos homônimos | Agora realmente emitidos no PDF (antes dependiam de eventos nunca publicados). Links para página usam o objeto real da página. |
+| `modules/acroform.js` | `modules/acroform.dart` | Todos os campos, aparências, `/AcroForm` + `/DR`, flags; estado por documento; criptografado quando há senha. |
+| `modules/arabic.js` + `libs/bidiEngine.js` | `modules/arabic.dart`, `libs/bidi_engine.dart` | Instalados por padrão em todo `JsPdf` (como no jsPDF). BiDi idêntico ao JS em 1872 casos de referência. |
+| `modules/gif_support.js` + `libs/omggif.js` | `modules/gif_support.dart`, `libs/omggif.dart` | Reader + writer; GIF entra via `addImage` (RGB + `/SMask`, sem perda). |
+| `modules/webp_support.js` + `libs/WebPDecoder.js` | `modules/webp_support.dart`, `libs/webp_decoder.dart`, `libs/webp/*` | VP8, VP8L, ALPH, animação (1º quadro); bit-exato com `dwebp` na VM e no Chrome. |
+| `libs/JPEGEncoder.js` | `libs/jpeg_encoder.dart` | Baseline JPEG, qualidade 1–100. |
+| `modules/svg.js` (canvg) | `modules/svg.dart`, `libs/svg/*` | Renderização **vetorial** própria (XML, CSS, paths/arcos, transforms, gradientes como shading patterns, clipPath, texto). |
+| `modules/context2d.js` | `modules/context2d.dart` (+ `context2d_gradients.dart`, `context2d_path.dart`) | Gradientes lineares/radiais reais, `createPattern`, auto paging, baseline/align com métricas reais, composite (blend modes), `isPointInPath`, `fontFaces` via CSS font matching. |
+| `modules/fileloading.js` | `modules/fileloading.dart`, `platform/file_loading_*.dart` | VM: leitura de arquivo restrita a `allowFsRead`; Web: XHR síncrono/assíncrono. |
+| `libs/fontFace.js` | `libs/font_face.dart` | Algoritmo CSS de font matching completo. |
+| `modules/html.js` + html2canvas | `modules/html.dart`, `html2canvas/**` | Web: html2canvas portado pintando direto no `Context2D`; VM: renderizador textual como fallback. |
+| `libs/fflate.js` (deflate) | `libs/deflate.dart`, `libs/zlib.dart` | Deflate próprio (LZ77 + Huffman dinâmico); antes a Web só gerava blocos "stored" (sem compressão). Taxa equivalente ao zlib nativo. |
 
-| Original JS | API principal no jsPDF | Status no porte Dart | Prioridade |
-|---|---|---|---|
-| `modules/acroform.js` | `addField`, `AcroFormTextField`, `AcroFormCheckBox`, `AcroFormRadioButton`, `AcroFormComboBox`, `AcroFormListBox`, `AcroFormPasswordField`, `AcroFormPushButton` | 🔜 Falta portar. Módulo grande (~3207 linhas), exige `/AcroForm`, campos, widgets, appearance streams e integração com `/Annots`. | Alta para compatibilidade jsPDF completa. |
-| `modules/arabic.js` | `processArabic`, `__arabicParser__` | 🔜 Falta portar. Faz shaping árabe, formas inicial/medial/final/isolada e ligaduras. | Alta para texto profissional RTL/árabe. |
-| `modules/bmp_support.js` | `processBMP` | ✅ Portado em `modules/bmp_support.dart` + `libs/bmp_decoder.dart`. Suporta 1/4/8/15/16/24/32-bit, paleta, bottom-up/top-down. | |
-| `modules/gif_support.js` | `processGIF87A`, `processGIF89A` | 🔜 Falta portar. Depende de decoder GIF local equivalente a `omggif`. | Média. |
-| `modules/webp_support.js` | `processWEBP` | 🔜 Falta portar. Depende de decoder WebP local. | Média. |
-| `modules/rgba_support.js` | `processRGBA` | ✅ Portado em `modules/rgba_support.dart`. Suporta RGBA→DeviceRGB + SMask opcional. | |
-| `modules/fileloading.js` | `loadFile`, `loadImageFile`, `allowFsRead` | 🔜 Falta portar com desenho Web/VM condicional. Deve aceitar browser fetch/XHR e VM file read sem quebrar compilação Web. | Média. |
-| `modules/filters.js` | `processDataByFilters`, ASCII85/ASCIIHex/Flate | ✅ Portado em `modules/filters.dart`. ASCII85Encode/Decode, ASCIIHexEncode/Decode, FlateEncode/Decode, pipeline `processDataByFilters`. | |
-| `modules/svg.js` | `addSvgAsImage` | 🔜 Falta portar. Original usa `canvg`; no Dart precisa parser/render SVG local ou conversão própria para imagem, sem dependência externa runtime. | Média/alta se o editor usar imagens/LaTeX/SVG. |
-| `modules/xmp_metadata.js` | `addMetadata` | ✅ Portado em `modules/xmp_metadata.dart`. XMP XML packet embutido em `/Metadata` no catálogo PDF. | |
-| `modules/canvas.js` | `doc.canvas`, `canvas.getContext('2d')` | ✅ Portado em `modules/canvas.dart`. `PdfCanvas` com `width`, `height`, `style`, `childNodes`, `getContext('2d')` e `toDataURL` (lança UnsupportedError). | |
+Correções feitas durante a fase:
+- Subset TTF: letras acentuadas (glifos compostos) saíam em branco — componentes eram renumerados apesar do `CIDToGIDMap /Identity`.
+- Criptografia: streams de fontes, imagens, patterns e form XObjects agora são criptografados (antes saíam em claro).
+- `setPage`, `addPage` após `setPage` e saída data-URL (corrompia binário) corrigidos.
 
-#### Módulos originais cobertos em outro desenho Dart
+### Fase 8 — Ecossistema jsPDF e publicação ✅ CONCLUÍDA (2026-11-28)
 
-| Original JS | Situação no porte Dart |
-|---|---|
-| `modules/vfs.js` | ✅ Coberto em `JsPdf`: `addFileToVFS`, `getFileFromVFS`, `existsFileInVFS`. |
-| `modules/ttfsupport.js` | ✅ Coberto por `JsPdf.addFont`, `lib/src/libs/ttffont.dart` e `lib/src/modules/utf8.dart`. |
-| `modules/javascript.js` | ✅ Coberto em `lib/src/modules/autoprint.dart` por `addJS`, usado também por `autoPrint`. |
-| `modules/png_support.js`, `jpeg_support.js`, `addimage.js` | ✅ PNG/JPEG e `/XObject` já portados; ainda faltam os formatos auxiliares BMP/GIF/WebP/RGBA. |
+| Origem | Dart | Observações |
+|---|---|---|
+| svg2pdf.js 2.2.3 (yWorks) | `lib/src/svg2pdf/` (`svg2pdf`, `pdf.svg`, `pdf.svgSync`) | Motor SVG único (também usado por `addSvgAsImage`/`addSvg`). Nos 69 specs do svg2pdf.js, render igual ao `reference.pdf` (100% na maioria; ≥97,6% nos de texto). |
+| (além do svg2pdf) máscaras SVG | `lib/src/svg2pdf/transparency.dart` | `<mask>` como soft mask PDF (luminance/alpha), opacidade de grupo via transparency groups. |
+| (além do svg2pdf) filtros SVG | `lib/src/svg2pdf/filter_renderer.dart`, `filter_raster.dart` | Todos os primitivos (blur, drop shadow, matrix, turbulence, lighting, morphology, ...); 99,3% dos pixels iguais ao Chrome. Drop shadow mantém o elemento vetorial por cima. |
+| rasterizador | `lib/src/libs/raster/` | Fill/stroke antialiased, blur gaussiano (W3C), composição, blend, color matrix. |
+| Context2D `shadowBlur` | `lib/src/modules/context2d.dart` | Sombras com desfoque real (imagem + SMask), inclusive texto TTF. |
+| jsPDF-AutoTable 5.0.9 | `lib/src/modules/autotable*` | `doc.autoTable({...})` com Map (migração do 1.0.0) ou `AutoTableOptions`. |
+| Publicação | `pubspec.yaml`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `CHANGELOG.md`, `README.md`, `example/` | `jspdf` 2.0.0 (substitui o wrapper 1.0.0); `.pubignore` exclui `referencias/`. |
 
-#### Libs auxiliares originais ainda pendentes ou substituídas
+#### Fase 9 — Lacunas fechadas (2026-11-28)
+- Texto SVG: gradiente/pattern em fill e stroke, listas `x`/`y`/`dx`/`dy`/`rotate` por caractere, `<textPath>`, `letter-/word-spacing`; opacidade variável de stops exata (soft mask).
+- Decoder JPEG próprio (`lib/src/libs/jpeg_decoder.dart`): baseline, progressivo, aritmético, CMYK/YCCK; bit a bit igual ao `djpeg`. Usado nos filtros SVG (JPEG/BMP não viram mais caixa cinza).
+- Context2D: operadores Porter-Duff (`source-in`, `destination-out`, `xor`, `copy`, ...) emulados em vetor com Form XObjects + soft masks; stops transparentes interpolados como no canvas (pré-multiplicado).
 
-| Lib JS | Status / ação |
-|---|---|
-| `libs/bidiEngine.js` | 🔜 Falta portar para BiDi real. Necessário para árabe/hebraico e para completar `arabic.js` + `utf8`. |
-| `libs/BMPDecoder.js` | ✅ Portado em `lib/src/libs/bmp_decoder.dart`. |
-| `libs/omggif.js` | 🔜 Falta portar para `gif_support`. |
-| `libs/WebPDecoder.js` | 🔜 Falta portar para `webp_support`. |
-| `libs/JPEGEncoder.js` | 🔜 Falta portar se for necessário converter canvas/RGBA/BMP/GIF/WebP para JPEG. |
-| `libs/fontFace.js` | 🔜 Necessário apenas se o renderer HTML passar a entender CSS `@font-face`. |
-| `libs/AtobBtoa.js` | ✅ Não precisa porte literal; `dart:convert` cobre base64. |
-| `libs/Blob.js`, `FileSaver.js`, `globalObject.js` | ✅ Não portar literalmente; manter camada `platform/` com exports condicionais Web/VM. |
-| `libs/md5.js`, `rc4.js`, `pdfsecurity.js` | ✅ Substituídos por `lib/src/pdf_security.dart`. |
-| `libs/pdfname.js` | ✅ Substituído por `lib/src/pdfname.dart`. |
-| `libs/ttffont.js` | ✅ Substituído por `lib/src/libs/ttffont.dart`, com melhorias adicionais de bounds, `cmap` 12, nomes UTF-16 e subset. |
-| `libs/fast-png.js`, `libs/fflate.js` | ✅ Substituídos por `fast_png.dart` e zlib local/condicional. |
+#### Lacunas conhecidas (não bloqueantes)
+- Porter-Duff: `source-atop`/`destination-atop`/`xor` aproximados quando origem e destino são semitransparentes no mesmo pixel; `lighter` usa Screen. Muitas composições encadeadas sem merge criam aninhamento profundo de forms.
+- SVG: `textPath` `method="stretch"`/`spacing` ignorados; texto RTL com `rotate`/`textPath` perde shaping.
+- JPEG: lossless/hierárquico não suportados.
+- html2canvas: clona em container fora da tela (não iframe); quebra de linha simplificada.
+- GIF/WebP animados: apenas o primeiro quadro.
 
-#### HTML e `html2canvas`
+### Última validação
 
-O `modules/html.js` original (~1093 linhas) carrega `html2canvas` e `DOMPurify`, clona DOM, calcula layout, renderiza para canvas e injeta a imagem no PDF. O porte Dart atual é propositalmente textual e não depende de DOM/CSS completo.
-
-Escopo medido de `referencias/html2canvas-master/src`: **128 arquivos TypeScript** e cerca de **10101 linhas**. Portar isso inteiro é um projeto próprio, não um ajuste pequeno.
-
-O que ainda falta para aproximar o HTML original:
-
-- Clonagem de DOM e preservação de estado de canvas, textarea, select, scroll e estilos.
-- Parser de CSS/computed styles: cores, backgrounds, bordas, fontes, transformações, shadows, overflow, display, posicionamento e stacking context.
-- Layout real de blocos, inline text, tabelas, imagens substituídas, canvas e SVG.
-- Renderer para `Context2D`/canvas local, com escala, background, clipping e efeitos.
-- Sanitização equivalente ao fluxo com `DOMPurify`, sem dependência externa runtime.
-- Estratégia Web/VM: DOM real só na Web; na VM deve haver fallback textual/erro claro.
-
-#### Context2D ainda parcial contra o original
-
-O `modules/context2d.js` original tem ~2691 linhas. O porte Dart já cobre paths, texto básico, estilos, transformações, imagens PNG/JPEG, crop e métricas, mas ainda faltam:
-
-- Gradients reais (`createLinearGradient`, `createRadialGradient`) e color stops.
-- Patterns reais (`createPattern`).
-- Page wrapping do plugin original (`pageWrapX`, `pageWrapY` e variantes).
-- Fidelidade completa de `textBaseline`, `textAlign`, clipping e composite operations.
-- Política completa para `clearRect`.
-- Testes visuais/estruturais com cenas reais do editor.
-
-#### Ordem recomendada para continuar
-
-1. ~~**`xmp_metadata`**~~ ✅ Portado.
-2. ~~**`filters`**~~ ✅ Portado.
-3. ~~**`rgba_support`**~~ ✅ Portado.
-4. ~~**`bmp_support` + `BMPDecoder`**~~ ✅ Portados.
-5. ~~**`canvas` wrapper**~~ ✅ Portado.
-6. **`gif_support` + `omggif`** e **`webp_support` + `WebPDecoder`**: formatos extras de imagem.
-7. **`arabic` + `bidiEngine`**: texto RTL profissional.
-8. **`acroform`**: grande bloco para formulários PDF reais.
-9. **`svg`**: definir parser/render local antes de implementar, pois o original usa `canvg`.
-10. **HTML real / html2canvas subset**: tratar como projeto próprio por causa do tamanho e complexidade.
+- 2026-11-28: `dart analyze` ✅ 0 issues (lints recomendados), `dart format` ✅, `dart test` ✅ 856 testes (VM), `dart test -p chrome` ✅ 810 testes (dart2js), `dart compile exe`/`js` ✅, `dart pub publish --dry-run` ✅ (apenas aviso de arquivos não commitados).
 
 ---
 
@@ -338,7 +306,3 @@ Objetivo: deixar este pacote Dart robusto o bastante para substituir o `jsPDF` u
 - Um exemplo Dart mínimo deve criar `JsPdf(JsPdfOptions(unit: 'px', format: [width, height], compress: true))`, registrar as fontes Yahei via vFS, usar `pdf.context2d` para texto/tabela/checkbox/separador/imagem/watermark, adicionar nova página customizada, criar hyperlink e retornar `output('bloburi')` no Web.
 - O mesmo exemplo deve compilar na Dart VM, retornando fallback seguro para APIs de Blob/URL quando executado fora do browser.
 - Validação obrigatória antes de considerar a etapa concluída: `dart analyze`, `dart test`, `dart compile exe tool/vm_compile.dart -o .dart_tool/vm_compile.exe` e `dart compile js tool/vm_compile.dart -o .dart_tool/web_compile.js`.
-
-### Última validação
-
-- 2026-04-26: `dart analyze` ✅, `dart test` ✅ 245 testes, `dart compile exe tool/vm_compile.dart -o .dart_tool/vm_compile.exe` ✅, `dart compile js tool/vm_compile.dart -o .dart_tool/web_compile.js` ✅.

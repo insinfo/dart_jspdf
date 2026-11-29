@@ -59,10 +59,20 @@ void main() {
   group('fontMetrics', () {
     test('contém todas as 14 fontes PDF padrão', () {
       final expectedFonts = [
-        'Courier', 'Courier-Bold', 'Courier-BoldOblique', 'Courier-Oblique',
-        'Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique',
-        'Times-Roman', 'Times-Bold', 'Times-Italic', 'Times-BoldItalic',
-        'Symbol', 'ZapfDingbats',
+        'Courier',
+        'Courier-Bold',
+        'Courier-BoldOblique',
+        'Courier-Oblique',
+        'Helvetica',
+        'Helvetica-Bold',
+        'Helvetica-Oblique',
+        'Helvetica-BoldOblique',
+        'Times-Roman',
+        'Times-Bold',
+        'Times-Italic',
+        'Times-BoldItalic',
+        'Symbol',
+        'ZapfDingbats',
       ];
       for (final font in expectedFonts) {
         expect(fontMetrics.containsKey(font), isTrue, reason: '$font missing');

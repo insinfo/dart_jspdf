@@ -22,14 +22,12 @@ class GState {
   /// Apenas 'opacity' e 'stroke-opacity' são suportados.
   factory GState.fromMap(Map<String, dynamic> parameters) {
     return GState(
-      opacity:
-          parameters.containsKey('opacity')
-              ? (parameters['opacity'] as num).toDouble()
-              : null,
-      strokeOpacity:
-          parameters.containsKey('stroke-opacity')
-              ? (parameters['stroke-opacity'] as num).toDouble()
-              : null,
+      opacity: parameters.containsKey('opacity')
+          ? (parameters['opacity'] as num).toDouble()
+          : null,
+      strokeOpacity: parameters.containsKey('stroke-opacity')
+          ? (parameters['stroke-opacity'] as num).toDouble()
+          : null,
     );
   }
 

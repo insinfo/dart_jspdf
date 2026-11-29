@@ -115,5 +115,26 @@ void main() {
       expect(output, contains('/FontFile2'));
       expect(output, contains('<'));
     });
+    test('subset preserva glifos compostos (letras acentuadas)', () {
+      final TTFFont source = TTFFont(fontBytes);
+      final int aacute = source.characterToGlyph(0x00E1); // á
+      final int ccedil = source.characterToGlyph(0x00E7); // ç
+      final List<int> encoded = source.subset.encode(<int>[aacute, ccedil], 1);
+      final TTFFont subset = TTFFont(encoded);
+      for (final int gid in <int>[aacute, ccedil]) {
+        // O GID original continua apontando para o mesmo glifo (Identity).
+        expect(subset.loca.lengthOf(gid), source.loca.lengthOf(gid));
+        // Bytes do glifo composto idênticos: referências aos componentes
+        // não podem ser renumeradas (regressão: acentos saíam em branco).
+        expect(subset.glyf.glyphFor(gid)!.raw.data,
+            source.glyf.glyphFor(gid)!.raw.data);
+      }
+      // Os componentes de á/ç (base + diacrítico) devem existir no subset.
+      int nonEmpty = 0;
+      for (int gid = 1; gid < subset.loca.offsets.length - 1; gid++) {
+        if (subset.loca.lengthOf(gid) > 0) nonEmpty++;
+      }
+      expect(nonEmpty, greaterThanOrEqualTo(4));
+    });
   });
 }

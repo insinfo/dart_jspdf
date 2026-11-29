@@ -1,12 +1,14 @@
 import 'dart:typed_data';
 
+import 'deflate.dart';
+
 class ZLibCodec {
   final int level;
   final bool verifyChecksum;
 
   const ZLibCodec({this.level = 6, this.verifyChecksum = true});
 
-  Uint8List encode(List<int> input) => zlibEncodeStored(input);
+  Uint8List encode(List<int> input) => zlibEncode(input, level: level);
 
   Uint8List decode(List<int> input) => zlibDecode(
         input is Uint8List ? input : Uint8List.fromList(input),
@@ -45,6 +47,31 @@ Uint8List zlibDecode(Uint8List bytes, {bool verifyChecksum = true}) {
   return output;
 }
 
+/// Compresses [bytes] into a zlib stream (RFC 1950) using the pure Dart
+/// DEFLATE encoder (LZ77 + Huffman), safe for the VM and the Web.
+Uint8List zlibEncode(List<int> bytes, {int level = 6}) {
+  final int effective = level < 0 ? 6 : level;
+  final Uint8List body = deflateRaw(bytes, level: effective);
+  final Uint8List out = Uint8List(body.length + 6);
+  out[0] = 0x78;
+  // FLEVEL hint + FCHECK so that (CMF << 8 | FLG) % 31 == 0.
+  final int flevel =
+      effective <= 1 ? 0 : (effective < 6 ? 1 : (effective == 6 ? 2 : 3));
+  int flg = flevel << 6;
+  flg += 31 - ((0x78 << 8 | flg) % 31);
+  out[1] = flg;
+  out.setRange(2, 2 + body.length, body);
+  final int checksum = adler32(bytes);
+  final int p = body.length + 2;
+  out[p] = (checksum >> 24) & 0xff;
+  out[p + 1] = (checksum >> 16) & 0xff;
+  out[p + 2] = (checksum >> 8) & 0xff;
+  out[p + 3] = checksum & 0xff;
+  return out;
+}
+
+/// Encodes [bytes] as a zlib stream made only of stored (uncompressed)
+/// DEFLATE blocks.
 Uint8List zlibEncodeStored(List<int> bytes) {
   final BytesBuilder builder = BytesBuilder(copy: false);
   builder.addByte(0x78);

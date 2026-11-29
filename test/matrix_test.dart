@@ -136,7 +136,8 @@ void main() {
     });
 
     test('toString', () {
-      expect(PdfPoint(3, 4).toString(), equals('PdfPoint(3.0, 4.0)'));
+      // double.toString difere entre VM ('3.0') e Web ('3').
+      expect(PdfPoint(3, 4).toString(), equals('PdfPoint(${3.0}, ${4.0})'));
     });
   });
 

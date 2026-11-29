@@ -5,6 +5,7 @@
 /// a imagem para inserção no documento PDF.
 ///
 /// Portado de modules/png_support.js do jsPDF.
+library;
 
 import 'dart:typed_data';
 

@@ -1,6 +1,7 @@
 /// Plugin setLanguage — adiciona /Lang ao catálogo PDF.
 ///
 /// Portado de modules/setlanguage.js do jsPDF.
+library;
 
 const Set<String> validPdfLanguageCodes = <String>{
   'af',

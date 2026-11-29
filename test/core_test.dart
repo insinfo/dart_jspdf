@@ -32,10 +32,33 @@ void main() {
 
     test('todos os formatos existem', () {
       final expectedFormats = [
-        'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', 'a10',
-        'b0', 'b1', 'b2', 'b3', 'b4', 'b5',
-        'c0', 'c1', 'c2', 'c3', 'c4', 'c5',
-        'letter', 'legal', 'tabloid', 'ledger',
+        'a0',
+        'a1',
+        'a2',
+        'a3',
+        'a4',
+        'a5',
+        'a6',
+        'a7',
+        'a8',
+        'a9',
+        'a10',
+        'b0',
+        'b1',
+        'b2',
+        'b3',
+        'b4',
+        'b5',
+        'c0',
+        'c1',
+        'c2',
+        'c3',
+        'c4',
+        'c5',
+        'letter',
+        'legal',
+        'tabloid',
+        'ledger',
       ];
       for (final fmt in expectedFormats) {
         expect(getPageFormat(fmt), isNotNull, reason: '$fmt should exist');
@@ -131,8 +154,14 @@ void main() {
         gradientType: 'axial',
         coords: [0, 0, 100, 100],
         colors: [
-          {'offset': 0.0, 'color': [255, 0, 0]},
-          {'offset': 1.0, 'color': [0, 0, 255]},
+          {
+            'offset': 0.0,
+            'color': [255, 0, 0]
+          },
+          {
+            'offset': 1.0,
+            'color': [0, 0, 255]
+          },
         ],
       );
       expect(sp.type, equals(2));
@@ -216,7 +245,8 @@ void main() {
           );
           builder.out('<<');
           builder.out('/ProcSet [/PDF /Text]');
-          builder.out('/Font << /F1 << /Type /Font /BaseFont /Helvetica /Subtype /Type1 >> >>');
+          builder.out(
+              '/Font << /F1 << /Type /Font /BaseFont /Helvetica /Subtype /Type1 >> >>');
           builder.out('>>');
           builder.out('endobj');
         },

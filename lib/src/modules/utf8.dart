@@ -5,6 +5,7 @@
 /// WinAnsiEncoding (para fontes padrão).
 ///
 /// Portado de modules/utf8.js do jsPDF.
+library;
 
 import '../libs/ttffont.dart';
 import '../pdfname.dart';

@@ -1,131 +1,229 @@
+import '../fonts.dart';
 import '../jspdf.dart';
+import 'standard_fonts_metrics.dart';
 
 /// Plugin de divisão de texto por tamanho.
 ///
 /// Divide strings longas em um array de linhas que cabem
-/// dentro de uma largura máxima especificada.
+/// dentro de uma largura máxima especificada, usando as métricas reais da
+/// fonte (14 fontes padrão com kerning ou fonte TrueType embarcada).
 ///
 /// Portado de modules/split_text_to_size.js do jsPDF.
 
 /// Extensão do JsPdf para divisão de texto.
 extension JsPdfSplitText on JsPdf {
-  /// Divide [text] em linhas que cabem em [maxWidth] (em unidades do doc).
+  /// Divide [text] (String ou lista de parágrafos) em linhas que cabem em
+  /// [maxWidth] (em unidades do documento).
   ///
-  /// Usa o tamanho de fonte e a fonte atual para calcular larguras.
-  /// Retorna uma lista de strings, cada uma representando uma linha.
-  List<String> splitTextToSize(String text, double maxWidth) {
-    final fsize = getFontSize();
-    final k = scaleFactor;
+  /// Opções (como no jsPDF): [fontSize], [fontName]/[fontStyle] (fonte usada
+  /// para medir; padrão: fonte ativa), [widths]/[kerning] (métricas
+  /// customizadas), [textIndent] (recuo da primeira linha, unidades do
+  /// documento) e [lineIndent] (recuo das linhas seguintes em caracteres;
+  /// `-1` alinha com o fim da primeira palavra).
+  List<String> splitTextToSize(
+    dynamic text,
+    double maxWidth, {
+    double? fontSize,
+    String? fontName,
+    String? fontStyle,
+    Map<dynamic, dynamic>? widths,
+    Map<dynamic, dynamic>? kerning,
+    double? textIndent,
+    int? lineIndent,
+  }) {
+    final double fsize = fontSize ?? getFontSize();
+    final PdfFont font = getFont(fontName, fontStyle);
 
-    // Converte maxWidth para unidades de fonte (pontos proporcionais)
-    final fontUnitMaxLen = (1.0 * k * maxWidth) / fsize;
+    final _SplitOptions options = _SplitOptions(
+      font: font,
+      fontSize: getFontSize(),
+      charSpace: getCharSpace(),
+      widths: widths ??
+          (font.metadata['ttf'] == null
+              ? getFontWidths(font.postScriptName)
+              : null),
+      kerning: kerning ??
+          (font.metadata['ttf'] == null
+              ? getFontKerning(font.postScriptName)
+              : null),
+      textIndent: textIndent != null ? textIndent * scaleFactor / fsize : 0,
+      lineIndent: lineIndent,
+    );
 
-    // Divide primeiro por quebras de linha
-    final paragraphs = text.split(RegExp(r'\r?\n'));
+    final List<String> paragraphs = text is List
+        ? text.map((dynamic e) => e.toString()).toList()
+        : text.toString().split(RegExp(r'\r?\n'));
 
-    final output = <String>[];
-    for (final paragraph in paragraphs) {
-      output.addAll(_splitParagraphIntoLines(paragraph, fontUnitMaxLen));
+    // Converte maxWidth para unidades de fonte (proporcionais ao tamanho)
+    final double fontUnitMaxLen = (1.0 * scaleFactor * maxWidth) / fsize;
+
+    final List<String> output = <String>[];
+    for (final String paragraph in paragraphs) {
+      output
+          .addAll(_splitParagraphIntoLines(paragraph, fontUnitMaxLen, options));
     }
-
     return output;
   }
 
+  List<double> _widthsOf(String text, _SplitOptions options) =>
+      getCharWidthsArray(
+        text,
+        font: options.font,
+        fontSize: options.fontSize,
+        charSpace: options.charSpace,
+        widths: options.widths,
+        kerning: options.kerning,
+      );
+
+  double _sum(List<double> values) =>
+      values.fold<double>(0, (double total, double v) => total + v);
+
   /// Divide um parágrafo em linhas baseado na largura máxima.
-  List<String> _splitParagraphIntoLines(String text, double maxlen) {
-    if (text.isEmpty) return [''];
+  List<String> _splitParagraphIntoLines(
+    String text,
+    double maxlen,
+    _SplitOptions options,
+  ) {
+    List<String> line = <String>[];
+    final List<List<String>> lines = <List<String>>[line];
+    double lineLength = options.textIndent;
+    double separatorLength = 0;
+    double currentWordLength = 0;
+    List<String> words = text.split(' ');
+    final double spaceCharWidth = _widthsOf(' ', options)[0];
 
-    final words = text.split(' ');
-    final spaceWidth = _getCharWidth(' ');
+    int lineIndentChars;
+    if (options.lineIndent == -1) {
+      lineIndentChars = words[0].length + 2;
+    } else {
+      lineIndentChars = options.lineIndent ?? 0;
+    }
+    double lineIndent = 0;
+    String pad = '';
+    if (lineIndentChars > 0) {
+      pad = ' ' * (lineIndentChars - 1);
+      final List<String> wrds = <String>[];
+      for (final String word in words) {
+        final List<String> parts = word.split(RegExp(r'\s*\n'));
+        if (parts.length > 1) {
+          for (int idx = 0; idx < parts.length; idx++) {
+            wrds.add(
+                (idx > 0 && parts[idx].isNotEmpty ? '\n' : '') + parts[idx]);
+          }
+        } else {
+          wrds.add(parts[0]);
+        }
+      }
+      words = wrds;
+      lineIndent = _sum(_widthsOf(pad, options));
+    }
 
-    var line = <String>[];
-    final lines = <List<String>>[line];
-    var lineLength = 0.0;
-    var separatorLength = 0.0;
+    for (int i = 0; i < words.length; i++) {
+      bool force = false;
+      String word = words[i];
+      if (lineIndent > 0 && word.startsWith('\n')) {
+        word = word.substring(1);
+        force = true;
+      }
+      final List<double> widthsArray = _widthsOf(word, options);
+      currentWordLength = _sum(widthsArray);
 
-    for (final word in words) {
-      final wordWidth = _getStringWidth(word);
-
-      if (lineLength + separatorLength + wordWidth > maxlen && line.isNotEmpty) {
-        if (wordWidth > maxlen) {
-          // Palavra muito longa — quebra forçada
-          final chunks = _splitLongWord(
+      // Tolerância evita quebras espúrias quando a largura disponível é
+      // exatamente a largura medida do texto (arredondamento de ponto
+      // flutuante nas conversões de unidade).
+      if (lineLength + separatorLength + currentWordLength >
+              maxlen + _epsilon ||
+          force) {
+        if (currentWordLength > maxlen + _epsilon) {
+          // Palavra muito longa (ex: URL) — quebra forçada, sem hífen.
+          final List<String> tmp = _splitLongWord(
             word,
+            widthsArray,
             maxlen - (lineLength + separatorLength),
             maxlen,
           );
-          if (chunks.isNotEmpty) {
-            line.add(chunks.first);
+          line.add(tmp.removeAt(0));
+          line = <String>[tmp.isNotEmpty ? tmp.removeLast() : ''];
+          while (tmp.isNotEmpty) {
+            lines.add(<String>[tmp.removeAt(0)]);
           }
-          for (var c = 1; c < chunks.length - 1; c++) {
-            lines.add([chunks[c]]);
-          }
-          if (chunks.length > 1) {
-            line = [chunks.last];
-            lines.add(line);
-            lineLength = _getStringWidth(chunks.last);
-          }
+          currentWordLength = _sum(
+            widthsArray.sublist(word.length - line[0].length),
+          );
         } else {
-          line = [word];
-          lines.add(line);
-          lineLength = wordWidth;
+          line = <String>[word];
         }
-        separatorLength = spaceWidth;
+        lines.add(line);
+        lineLength = currentWordLength + lineIndent;
+        separatorLength = spaceCharWidth;
       } else {
         line.add(word);
-        lineLength += separatorLength + wordWidth;
-        separatorLength = spaceWidth;
+        lineLength += separatorLength + currentWordLength;
+        separatorLength = spaceCharWidth;
       }
     }
 
-    return lines.map((l) => l.join(' ')).toList();
+    final List<String> result = <String>[];
+    for (int idx = 0; idx < lines.length; idx++) {
+      final String joined = lines[idx].join(' ');
+      result.add(lineIndent > 0 && idx > 0 ? '$pad$joined' : joined);
+    }
+    return result;
   }
 
   /// Quebra uma palavra longa em pedaços.
   List<String> _splitLongWord(
     String word,
+    List<double> widthsArray,
     double firstLineMaxLen,
     double maxLen,
   ) {
-    final answer = <String>[];
-    var i = 0;
-    var workingLen = 0.0;
-
-    // Primeiro pedaço (cabe na linha pendente)
-    while (i < word.length && workingLen + _getCharWidth(word[i]) < firstLineMaxLen) {
-      workingLen += _getCharWidth(word[i]);
+    final List<String> answer = <String>[];
+    int i = 0;
+    double workingLen = 0;
+    while (i < word.length && workingLen + widthsArray[i] < firstLineMaxLen) {
+      workingLen += widthsArray[i];
       i++;
     }
     answer.add(word.substring(0, i));
 
-    // Pedaços restantes
-    var startOfLine = i;
+    int startOfLine = i;
     workingLen = 0;
     while (i < word.length) {
-      if (workingLen + _getCharWidth(word[i]) > maxLen) {
+      if (workingLen + widthsArray[i] > maxLen) {
         answer.add(word.substring(startOfLine, i));
         workingLen = 0;
         startOfLine = i;
       }
-      workingLen += _getCharWidth(word[i]);
+      workingLen += widthsArray[i];
       i++;
     }
     if (startOfLine != i) {
       answer.add(word.substring(startOfLine, i));
     }
-
     return answer;
   }
+}
 
-  /// Largura estimada de um caractere (proporcional a 1pt).
-  double _getCharWidth(String char) {
-    // Estimativa com base em fontes monoespacadas padrão
-    // Em implementação completa, usaríamos métricas da fonte ativa
-    return 0.55;
-  }
+const double _epsilon = 1e-9;
 
-  /// Largura estimada de uma string.
-  double _getStringWidth(String text) {
-    return text.length * _getCharWidth('m');
-  }
+/// Opções internas de medição para [JsPdfSplitText.splitTextToSize].
+class _SplitOptions {
+  final PdfFont font;
+  final double fontSize;
+  final double charSpace;
+  final Map<dynamic, dynamic>? widths;
+  final Map<dynamic, dynamic>? kerning;
+  final double textIndent;
+  final int? lineIndent;
+
+  const _SplitOptions({
+    required this.font,
+    required this.fontSize,
+    required this.charSpace,
+    required this.widths,
+    required this.kerning,
+    required this.textIndent,
+    required this.lineIndent,
+  });
 }

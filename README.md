@@ -1,229 +1,219 @@
-# jsPDF Dart
+# jspdf
 
-Port of jsPDF for Dart with a familiar fluent API for generating PDF files in Web and Dart VM projects.
+A pure Dart port of [jsPDF](https://github.com/parallax/jsPDF) and its
+ecosystem ([svg2pdf.js](https://github.com/yWorks/svg2pdf.js),
+[jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable),
+[html2canvas](https://github.com/niklasvh/html2canvas)) for generating PDF
+documents on the **Web** and the **Dart VM** (server, CLI, Flutter).
 
-This package is designed to be self-contained at runtime: PDF generation, PNG/JPEG handling, TTF embedding, zlib/Flate support, encryption helpers, Context2D compatibility, and browser output helpers live inside this repository.
+- No runtime dependencies and no `<script>` tags: compression, image codecs,
+  font subsetting, SVG, encryption and BiDi are all implemented in Dart.
+- Familiar jsPDF API (`text`, `rect`, `addImage`, `addPage`, `output`,
+  `save`, ...) with typed Dart options.
+- The same code compiles with `dart compile exe` and `dart compile js`.
 
-## Requirements
+## Features
 
-- Dart SDK 3.6.0 or newer.
-- No runtime package dependencies are required by the library itself.
-- Browser-only outputs such as `blob`, `bloburl`, `bloburi`, and `save()` are available only when running on Web. VM builds still compile through conditional exports and throw a clear `UnsupportedError` for browser-only actions.
+| Area | What you get |
+|---|---|
+| Text | Standard 14 fonts with metrics and kerning, TrueType embedding with subsetting, alignment, `maxWidth` wrapping, rotation, rendering modes, Arabic shaping and Unicode BiDi |
+| Graphics | Lines, rectangles, rounded rectangles, ellipses, paths, clipping, dashes, graphics states (opacity), form XObjects, shading and tiling patterns |
+| Images | PNG, JPEG, GIF, WebP (lossy, lossless, alpha), BMP and raw RGBA, with transparency |
+| Canvas 2D | `pdf.context2d`: paths, transforms, text, linear/radial gradients, patterns, blend modes, blurred shadows, automatic paging |
+| SVG | Vector rendering (svg2pdf.js port) with gradients, patterns, clip paths, masks, markers, `<use>`/`<symbol>`, CSS, text, and SVG filters |
+| Tables | `autoTable` (jsPDF-AutoTable port): themes, styles, col/row spans, repeated headers, hooks, HTML tables |
+| HTML | `pdf.html(...)`: html2canvas port on the Web, textual renderer on the VM |
+| Forms | AcroForm text, password, check box, radio, combo box, list box and push button fields |
+| Document | Links, annotations, outlines (bookmarks), metadata, XMP, language, viewer preferences, page numbers, auto print, embedded JavaScript |
+| Output | Binary string, `ArrayBuffer`, data URL, Blob / Blob URL and `save()` on the Web |
+| Security | Flate compression and PDF Standard Security (RC4) encryption with permissions |
 
 ## Install
 
-For local development, add the package with a path dependency:
-
 ```yaml
 dependencies:
-  jspdf:
-    path: ../jsPDF
+  jspdf: ^2.0.0
 ```
-
-Then run:
-
-```bash
-dart pub get
-```
-
-Import the public API:
 
 ```dart
 import 'package:jspdf/jspdf.dart';
 ```
 
-## Basic PDF
+## Quick start
 
 ```dart
 import 'dart:io';
 import 'package:jspdf/jspdf.dart';
 
 void main() {
-  final pdf = JsPdf(
-    const JsPdfOptions(
-      unit: 'px',
-      format: <double>[595, 842],
-      compress: true,
-    ),
-  );
+  final JsPdf pdf = JsPdf(const JsPdfOptions(unit: 'mm', format: 'a4'));
 
   pdf
-    ..setFont('helvetica')
-    ..setFontSize(18)
-    ..text('Hello from Dart jsPDF', 40, 60)
-    ..setFontSize(12)
-    ..text('Generated on the Dart VM.', 40, 90);
+    ..setFont('helvetica', fontStyle: 'bold')
+    ..setFontSize(20)
+    ..text('Hello from Dart', 105, 20, align: 'center')
+    ..setFont('helvetica', fontStyle: 'normal')
+    ..setFontSize(11)
+    ..text('Long paragraphs are wrapped with maxWidth.', 20, 35, maxWidth: 170)
+    ..setFillColor(220, 230, 255)
+    ..rect(20, 45, 80, 30, 'FD');
 
-  final output = pdf.output() as String;
-  File('example.pdf').writeAsBytesSync(output.codeUnits);
+  final String data = pdf.output() as String; // binary string
+  File('hello.pdf').writeAsBytesSync(
+      data.codeUnits.map((int c) => c & 0xff).toList());
 }
 ```
 
-## Browser Output
+On the Web, use `pdf.save('hello.pdf')` to download, or
+`pdf.output('bloburl')` / `pdf.output('datauristring')` to show the PDF in an
+`<iframe>`.
+
+## Fonts
+
+The 14 standard PDF fonts are always available. TrueType fonts are registered
+through the virtual file system and embedded as subsets:
 
 ```dart
-import 'package:jspdf/jspdf.dart';
-
-void createAndOpenPdf() {
-  final pdf = JsPdf()
-    ..text('PDF in the browser', 20, 20);
-
-  final url = pdf.output('bloburi') as String;
-  // Use the URL in an anchor, iframe, or window.open in browser code.
-  print(url);
-}
-
-void downloadPdf() {
-  final pdf = JsPdf()
-    ..text('Download me', 20, 20);
-
-  pdf.save('document.pdf');
-}
-```
-
-## Custom Pages
-
-```dart
-final pdf = JsPdf(
-  const JsPdfOptions(unit: 'px', format: <double>[320, 480]),
-);
-
+final Uint8List bytes = ...; // e.g. File('Roboto-Regular.ttf').readAsBytesSync()
 pdf
-  ..text('First page', 24, 32)
-  ..addPage(<double>[640, 360], 'landscape')
-  ..text('Second custom page', 24, 32);
+  ..addFileToVFS('Roboto-Regular.ttf', base64.encode(bytes))
+  ..addFont('Roboto-Regular.ttf', 'Roboto')
+  ..setFont('Roboto')
+  ..text('Olá, ünïcödé', 20, 30);
 ```
+
+Arabic shaping and the BiDi algorithm are enabled by default, as in jsPDF.
 
 ## Images
 
-`addImage` accepts PNG/JPEG bytes, data URLs, base64 strings, binary strings, and browser image/canvas objects when running on Web.
+`addImage` accepts bytes (`Uint8List`), data URLs, base64 strings and, on the
+Web, image/canvas elements. The format is detected automatically.
 
 ```dart
-import 'dart:typed_data';
-import 'package:jspdf/jspdf.dart';
-
-void addLogo(Uint8List pngBytes) {
-  final pdf = JsPdf(const JsPdfOptions(unit: 'px'));
-
-  pdf.addImage(pngBytes, 'PNG', 24, 24, 128, 64, 'logo');
-
-  final result = pdf.output() as String;
-  print(result.length);
-}
+pdf.addImage(pngBytes, 'PNG', 20, 20, 60, 40);
+pdf.addImage(webpOrGifBytes, 20, 70, 60, 40);
+pdf.addImageFromRGBA(
+    RgbaImageData(data: rgbaPixels, width: 64, height: 64), 90, 20, 30, 30);
 ```
 
-Canvas-style crop through `Context2D.drawImage` is supported with the 9-argument form:
+## Canvas 2D
 
 ```dart
-pdf.context2d.drawImage(imageBytes, 10, 10, 80, 40, 20, 30, 160, 80);
-```
-
-## TrueType Fonts
-
-Register TTF data through the in-memory vFS. The font data can be base64 or a binary string.
-
-```dart
-import 'dart:convert';
-import 'dart:io';
-import 'package:jspdf/jspdf.dart';
-
-void main() {
-  final fontBytes = File('assets/Roboto-Regular.ttf').readAsBytesSync();
-  final pdf = JsPdf();
-
-  pdf
-    ..addFileToVFS('Roboto-Regular.ttf', base64.encode(fontBytes))
-    ..addFont('Roboto-Regular.ttf', 'roboto')
-    ..setFont('roboto')
-    ..text('Unicode text with embedded TTF', 20, 30);
-
-  File('font-example.pdf').writeAsBytesSync((pdf.output() as String).codeUnits);
-}
-```
-
-The TTF parser supports core TrueType tables, Unicode cmap formats including format 12, UTF-16 name decoding, subset embedding, compound glyph remapping, and ToUnicode CMap generation for non-BMP code points.
-
-## Context2D
-
-`context2d` provides a CanvasRenderingContext2D-like API for PDF drawing, useful for ports that already render through canvas commands.
-
-```dart
-final pdf = JsPdf(const JsPdfOptions(unit: 'px', format: <double>[400, 240]));
-final ctx = pdf.context2d;
-
+final Context2D ctx = pdf.context2d;
+final CanvasGradient g = ctx.createLinearGradient(20, 0, 180, 0);
+g
+  ..addColorStop(0, '#ff5f6d')
+  ..addColorStop(1, '#ffc371');
 ctx
-  ..fillStyle = '#f2f2f2'
-  ..fillRect(20, 20, 160, 80)
-  ..strokeStyle = '#3366cc'
-  ..lineWidth = 2;
-
-ctx.beginPath();
-ctx.moveTo(20, 120);
-ctx.lineTo(180, 120);
-ctx.stroke();
-
-ctx
-  ..font = 'italic 700 20px "Open Sans", sans-serif'
-  ..fillStyle = '#111111'
-  ..fillText('Canvas-like text', 24, 64);
-
-final metrics = ctx.measureText('Canvas-like text');
-print(metrics.width);
+  ..fillStyle = g
+  ..shadowColor = 'rgba(0, 0, 0, 0.4)'
+  ..shadowBlur = 8
+  ..shadowOffsetY = 4
+  ..fillRect(20, 20, 160, 40)
+  ..font = 'bold 16px Helvetica'
+  ..fillStyle = '#222'
+  ..fillText('Canvas text', 24, 90);
 ```
 
-## HTML Text Rendering
-
-The HTML module intentionally avoids DOM and html2canvas dependencies. It renders a textual subset of HTML: blocks, headings, lists, line breaks, entities, wrapping, and basic pagination.
+## SVG
 
 ```dart
-final pdf = JsPdf();
-html(
-  pdf,
-  '<h1>Report</h1><p>Hello &amp; welcome.</p><ul><li>One</li><li>Two</li></ul>',
-  options: const HtmlToPdfOptions(margin: <double>[24, 24, 24, 24]),
-);
+const String svg = '''
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80">
+  <defs>
+    <filter id="shadow"><feDropShadow dx="2" dy="2" stdDeviation="2"/></filter>
+  </defs>
+  <rect x="10" y="10" width="100" height="60" rx="8" fill="#4a90d9" filter="url(#shadow)"/>
+  <text x="60" y="47" text-anchor="middle" fill="white" font-size="14">SVG</text>
+</svg>''';
+
+// svg2pdf.js API (SVG markup, a parsed document or, on the Web, a DOM element):
+await pdf.svg(svg, const Svg2pdfOptions(x: 20, y: 20, width: 120, height: 80));
+
+// Synchronous variant, and jsPDF's addSvgAsImage (fits the SVG into a box):
+pdf.svgSync(svg, const Svg2pdfOptions(x: 20, y: 120, width: 60, height: 40));
+pdf.addSvgAsImage(svg, 100, 120, 60, 40);
 ```
 
-## Links, Language, Opacity, and Encryption
+The output is vector content. Masks become PDF soft masks; filters are
+rendered with a built-in rasterizer (drop shadows keep the shape itself as
+vector content).
+
+## Tables (autoTable)
 
 ```dart
-final pdf = JsPdf(
-  const JsPdfOptions(
-    encryption: PdfEncryptionOptions(
-      userPermissions: <String>['print', 'copy'],
-      userPassword: 'user',
-      ownerPassword: 'owner',
-    ),
-  ),
-);
+pdf.autoTable(<String, dynamic>{
+  'head': <List<String>>[<String>['#', 'Product', 'Price']],
+  'body': <List<Object>>[
+    <Object>[1, 'Phone', 75000],
+    <Object>[2, 'Laptop', 125000],
+  ],
+  'startY': 30,
+  'theme': 'grid',
+});
+final double? y = pdf.lastAutoTable?.finalY;
+```
+
+Typed options are also available through `AutoTableOptions` and
+`AutoTableStyles`.
+
+## HTML
+
+```dart
+await pdf.html('<h1>Report</h1><p>Hello &amp; welcome.</p>',
+    const HtmlToPdfOptions(margin: <double>[24, 24, 24, 24]));
+```
+
+On the Web, DOM elements and HTML strings are painted with the html2canvas
+port (backgrounds, borders, fonts, images, gradients, lists). On the VM a
+textual renderer is used.
+
+## Forms, links and document settings
+
+```dart
+pdf.addField(AcroFormTextField()
+  ..fieldName = 'name'
+  ..value = 'Type here'
+  ..x = 20
+  ..y = 40
+  ..width = 80
+  ..height = 10);
 
 pdf
-  ..setLanguage('pt-BR')
-  ..setGState(GState(opacity: 0.5))
-  ..textWithLink(
-    'Open site',
-    20,
-    40,
-    const LinkOptions(url: 'https://example.com'),
-  );
+  ..textWithLink('Open site', 20, 60,
+      const LinkOptions(url: 'https://example.com'))
+  ..setLanguage('en-US')
+  ..setDocumentProperties(<String, String>{'title': 'Report'});
+pdf.outline.add(null, 'Cover', options: <String, dynamic>{'pageNumber': 1});
 ```
 
-## Validation
+## Encryption
 
-The project CI runs on Ubuntu 24.04 with Dart 3.6.2 and executes:
-
-```bash
-dart pub get
-dart analyze
-dart test
-dart compile exe tool/vm_compile.dart -o .dart_tool/vm_compile
-dart compile js tool/vm_compile.dart -o .dart_tool/web_compile.js
+```dart
+final JsPdf pdf = JsPdf(const JsPdfOptions(
+  encryption: PdfEncryptionOptions(
+    userPassword: 'user',
+    ownerPassword: 'owner',
+    userPermissions: <String>['print'],
+  ),
+));
 ```
 
-Run the same commands locally before publishing changes.
+## Migrating from 1.0.0
 
-## Current Scope
+Version 1.0.0 of this package was a `dart:js` wrapper that required the jsPDF
+JavaScript bundle. 2.0.0 is a rewrite in Dart: remove the `<script>` tags
+and see the migration table in the [CHANGELOG](CHANGELOG.md).
 
-Implemented areas include core PDF generation, standard fonts, TTF embedding, PNG/JPEG embedding, Context2D basics, textual HTML rendering, annotations/links, language metadata, viewer preferences, outlines, cells, compression, and PDF Standard Security R2.
+## Platform notes
 
-Advanced modules such as SVG rendering, AcroForm, XMP metadata, BMP/GIF/WebP/RGBA helpers, DOCX conversion, and full browser DOM/CSS rendering are outside the current implemented scope.
+- `save()`, `output('blob')` and `output('bloburl')` need a browser; on the VM
+  they throw `UnsupportedError`. Use `output()` or `output('arraybuffer')`
+  there.
+- `pdf.html()` with DOM rendering and loading files by URL are Web features;
+  the VM uses a textual HTML renderer and `allowFsRead` for local files.
+
+## License
+
+MIT. This package contains Dart ports of several MIT/BSD licensed projects;
+see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

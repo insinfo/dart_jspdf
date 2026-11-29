@@ -55,7 +55,7 @@ class PubSub {
     final effectiveArgs = args ?? [];
     final tokensToRemove = <String>[];
 
-    for (final entry in _topics[topic]!.entries) {
+    for (final entry in _topics[topic]!.entries.toList()) {
       try {
         entry.value.callback(effectiveArgs);
       } catch (ex) {
@@ -73,8 +73,7 @@ class PubSub {
   }
 
   /// Retorna os tópicos ativos (para debug).
-  Map<String, Map<String, _Subscription>> get topics =>
-      Map.unmodifiable(_topics);
+  Map<String, Map<String, Object>> get topics => Map.unmodifiable(_topics);
 }
 
 class _Subscription {

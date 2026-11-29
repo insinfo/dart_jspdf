@@ -10,13 +10,19 @@ import 'matrix.dart';
 import 'modules/context2d.dart';
 import 'modules/addimage.dart';
 import 'modules/jpeg_support.dart';
+import 'modules/outline.dart';
 import 'modules/png_support.dart';
+import 'modules/split_text_to_size.dart';
 import 'modules/standard_fonts_metrics.dart';
 import 'modules/utf8.dart';
 import 'modules/setlanguage.dart';
 import 'modules/filters.dart';
 import 'modules/rgba_support.dart';
 import 'modules/bmp_support.dart';
+import 'modules/gif_support.dart';
+import 'modules/webp_support.dart';
+import 'modules/arabic.dart';
+import 'libs/bidi_engine.dart';
 import 'modules/canvas.dart';
 import 'modules/xmp_metadata.dart';
 import 'page_formats.dart';
@@ -39,7 +45,7 @@ class JsPdfOptions {
   /// Formato da página: nome (ex: 'a4') ou dimensões [largura, altura].
   final dynamic format;
 
-  /// Compressão (FlateEncode). Nota: não implementado neste porte inicial.
+  /// Compressão (FlateEncode) dos streams.
   final bool compress;
 
   /// Precisão de posições de elementos.
@@ -63,11 +69,18 @@ class JsPdfOptions {
   /// Right-to-left.
   final bool r2l;
 
-  /// Hotfixes habilitados.
+  /// Hotfixes habilitados (ex: `'px_scaling'`).
   final List<String> hotfixes;
 
   /// Configuração opcional de criptografia PDF Standard Security R2.
   final PdfEncryptionOptions? encryption;
+
+  /// Fator de altura de linha inicial (padrão 1.15, como `lineHeight` do
+  /// jsPDF).
+  final double? lineHeight;
+
+  /// Espaçamento entre caracteres inicial (`charSpace` do jsPDF).
+  final double? charSpace;
 
   const JsPdfOptions({
     this.orientation = 'portrait',
@@ -83,11 +96,120 @@ class JsPdfOptions {
     this.r2l = false,
     this.hotfixes = const [],
     this.encryption,
+    this.lineHeight,
+    this.charSpace,
   });
 }
 
 /// Modo da API (compatível ou avançado).
 enum ApiMode { compat, advanced }
+
+/// Dimensões de um texto (ver [JsPdf.getTextDimensions]).
+class TextDimensions {
+  /// Largura, em unidades do documento.
+  final double w;
+
+  /// Altura, em unidades do documento.
+  final double h;
+
+  const TextDimensions(this.w, this.h);
+
+  @override
+  String toString() => 'TextDimensions(w: $w, h: $h)';
+}
+
+/// Informações de uma página (ver [JsPdf.getPageInfo]).
+class PageInfo {
+  /// Número do objeto PDF da página (válido durante/após a montagem).
+  final int objId;
+
+  /// Número da página (1-based).
+  final int pageNumber;
+
+  /// Contexto interno da página.
+  final PageContext pageContext;
+
+  const PageInfo({
+    required this.objId,
+    required this.pageNumber,
+    required this.pageContext,
+  });
+}
+
+/// Geometria de um form XObject (ver [JsPdf.getFormObject]).
+class FormObjectInfo {
+  /// Origem horizontal da BBox.
+  final double x;
+
+  /// Origem vertical da BBox.
+  final double y;
+
+  /// Largura da BBox.
+  final double width;
+
+  /// Altura da BBox.
+  final double height;
+
+  /// Matriz do form XObject.
+  final PdfMatrix matrix;
+
+  const FormObjectInfo({
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.matrix,
+  });
+}
+
+/// Form XObject gravado entre `beginFormObject`/`endFormObject`.
+class _FormObject {
+  final String id;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final PdfMatrix matrix;
+  final List<String> content;
+  int objectNumber = -1;
+
+  _FormObject({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.matrix,
+    required this.content,
+  });
+}
+
+/// Quadro da pilha de destinos de renderização (form objects/tiling).
+class _RenderTargetFrame {
+  final PdfRenderTargetState state;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final PdfMatrix matrix;
+
+  const _RenderTargetFrame({
+    required this.state,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.matrix,
+  });
+}
+
+/// Par de objetos de um dicionário de recursos adiado (tiling patterns).
+class _DeferredResourceDictionary {
+  final int resourcesOid;
+  final int objectOid;
+
+  const _DeferredResourceDictionary(this.resourcesOid, this.objectOid);
+}
 
 /// Gerador de documentos PDF para Dart/Web.
 ///
@@ -101,6 +223,44 @@ enum ApiMode { compat, advanced }
 /// pdf.save('test.pdf');
 /// ```
 class JsPdf {
+  /// Mapeamento de nomes de estilos de terminação/junção de linha para os
+  /// códigos PDF (`API.CapJoinStyles` do jsPDF).
+  static const Map<Object, int> capJoinStyles = <Object, int>{
+    0: 0,
+    'butt': 0,
+    'but': 0,
+    'miter': 0,
+    1: 1,
+    'round': 1,
+    'rounded': 1,
+    'circle': 1,
+    2: 2,
+    'projecting': 2,
+    'project': 2,
+    'square': 2,
+    'bevel': 2,
+  };
+
+  /// Estilos de path aceitos por [rect], [lines], [ellipse] etc.
+  ///
+  /// `null` usa a operação padrão (ver [setDefaultPathOperation]); a string
+  /// vazia `''` equivale ao `null` do jsPDF (o path é construído mas não é
+  /// pintado — útil antes de [clip]).
+  static const List<String?> validStyles = <String?>[
+    null,
+    '',
+    'S',
+    'D',
+    'F',
+    'DF',
+    'FD',
+    'f',
+    'f*',
+    'B',
+    'B*',
+    'n',
+  ];
+
   late final PdfDocumentBuilder _doc;
   late final PubSub _events;
   late final Context2D _context2d;
@@ -110,18 +270,16 @@ class JsPdf {
   // --- State ---
   String _pdfVersion = '1.3';
   ApiMode _apiMode = ApiMode.compat;
-  // ignore: unused_field
   String _defaultPathOperation = 'S';
-  // ignore: unused_field
   int? _precision;
   late double _scaleFactor;
   late double _userUnit;
   late bool _compress;
   late bool _putOnlyUsedFonts;
-  // ignore: unused_field
   late bool _r2l;
-  // ignore: unused_field
   late List<String> _hotfixes;
+  String _orientation = 'p';
+  List<double> _format = <double>[595.28, 841.89];
 
   // XMP Metadata
   XmpMetadataConfig? _xmpMetadata;
@@ -132,8 +290,6 @@ class JsPdf {
   final Map<String, String> _vfs = {};
   String _activeFontKey = '';
   double _activeFontSize = 16;
-  // ignore: unused_field
-  final List<Map<String, dynamic>> _fontStateStack = [];
 
   // Color state
   String _textColor = '0 g';
@@ -142,26 +298,26 @@ class JsPdf {
 
   // Graphics state
   double _lineWidth = 0.200025;
-  // ignore: unused_field
-  String _lineJoin = 'miter';
-  // ignore: unused_field
-  String _lineCap = 'butt';
-  // ignore: unused_field
-  double _miterLimit = 10.0;
-  // ignore: unused_field
-  List<List<num>> _dashPattern = [];
+  int _lineCapId = 0;
+  int _lineJoinId = 0;
   double _lineHeightFactor = 1.15;
-  double _charSpace = 0;
+  double? _activeCharSpace;
 
   final Map<String, GState> _gStates = {};
   final Map<String, String> _gStatesMap = {};
   GState? _activeGState;
 
-  // Patterns - reservados para uso futuro
-  // ignore: unused_field
-  final Map<String, PdfPattern> _patterns = {};
-  // ignore: unused_field
-  final Map<String, String> _patternMap = {};
+  // Patterns
+  final Map<String, PdfPattern> _patterns = <String, PdfPattern>{};
+  final Map<String, String> _patternMap = <String, String>{};
+
+  // Form XObjects / render targets
+  final Map<String, _FormObject> _renderTargets = <String, _FormObject>{};
+  final Map<String, String> _renderTargetMap = <String, String>{};
+  final List<_RenderTargetFrame> _renderTargetStack = <_RenderTargetFrame>[];
+  double _pageX = 0;
+  double _pageY = 0;
+  PdfMatrix _pageMatrix = PdfMatrix();
 
   // Document properties
   final Map<String, String> _documentProperties = {
@@ -193,42 +349,60 @@ class JsPdf {
   final List<PdfImage> _images = <PdfImage>[];
   final Map<String, PdfImage> _imagesByAlias = <String, PdfImage>{};
 
+  // Extra resources registered by plugins (Pattern, Shading, XObject, ...).
+  final Map<String, Map<String, int Function()>> _resourceWriters =
+      <String, Map<String, int Function()>>{};
+  final Map<String, Map<String, int>> _resourceObjects =
+      <String, Map<String, int>>{};
+
+  /// Per-document storage for plugins/modules (replaces the ad-hoc properties
+  /// that jsPDF plugins attach to the `jsPDF` instance in JavaScript).
+  final Map<String, Object?> pluginData = <String, Object?>{};
+
+  /// Árvore de bookmarks (outline) do documento, emitida como `/Outlines`
+  /// no catálogo quando possui itens (equivale a `doc.outline` do jsPDF).
+  final PdfOutline outline = PdfOutline();
+
+  /// Gancho opcional de modelagem de texto aplicado antes de medir larguras
+  /// em [getStringUnitWidth] (equivale a `API.processArabic` do jsPDF; o
+  /// plugin árabe pode atribuí-lo).
+  String Function(String text)? processArabic;
+
   JsPdf([JsPdfOptions? options]) {
     options ??= const JsPdfOptions();
 
-    _defaultPathOperation = options.defaultPathOperation;
     _userUnit = options.userUnit.abs();
     _compress = options.compress;
     _putOnlyUsedFonts = options.putOnlyUsedFonts;
     _r2l = options.r2l;
-    _hotfixes = List.from(options.hotfixes);
+    _hotfixes = List<String>.from(options.hotfixes);
     _encryptionOptions = options.encryption;
+    _defaultPathOperation = validStyles.contains(options.defaultPathOperation)
+        ? options.defaultPathOperation
+        : 'S';
+    _precision = options.precision;
+    _activeCharSpace = options.charSpace;
+    setLineHeightFactor(options.lineHeight);
 
-    if (options.precision != null) {
-      _precision = options.precision;
-    }
-
-    _hpf = createHpf(options.floatPrecision);
+    final String Function(num) baseHpf = createHpf(options.floatPrecision);
+    // Como no jsPDF, `precision` (opções ou setPrecision) tem precedência
+    // sobre floatPrecision em roundToPrecision.
+    _hpf = (num number) {
+      final int? override = _precision;
+      if (override != null && override != 0) {
+        if (number.isNaN) {
+          throw ArgumentError('Invalid argument passed to jsPDF.hpf');
+        }
+        return roundToPrecision(number, override);
+      }
+      return baseHpf(number);
+    };
 
     // Configurar unidade e fator de escala
-    _scaleFactor = getScaleFactor(options.unit);
-
-    // Configurar formato de página
-    List<double> dimensions;
-    if (options.format is String) {
-      final fmt = getPageFormat(options.format as String);
-      if (fmt == null) {
-        throw ArgumentError('Invalid format: ${options.format}');
-      }
-      dimensions = fmt;
-    } else if (options.format is List) {
-      final List<dynamic> customFormat = options.format as List;
-      dimensions = <double>[
-        (customFormat[0] as num).toDouble() * _scaleFactor,
-        (customFormat[1] as num).toDouble() * _scaleFactor,
-      ];
+    if (options.unit.toLowerCase() == 'px' && hasHotfix('px_scaling')) {
+      _scaleFactor = 72 / 96;
     } else {
-      dimensions = getPageFormat('a4')!;
+      _scaleFactor = getScaleFactor(options.unit);
     }
 
     // Criar o builder de documento
@@ -238,6 +412,11 @@ class JsPdf {
       compress: options.compress,
     );
     _events = PubSub();
+    _doc.events = _events;
+    // Plugins ativos por padrão em todo documento, como no jsPDF.
+    installArabicPlugin(this);
+    installBidiPlugin(this);
+    processArabic = (String text) => ArabicParser.processArabic(text) as String;
     _context2d = Context2D(this);
     _canvas = PdfCanvas()..attachContext(_context2d);
 
@@ -250,26 +429,16 @@ class JsPdf {
     _creationDate = convertDateToPDFDate(DateTime.now());
     _fileId = normalizeFileId(null);
 
-    // Orientação
-    final orientLower = options.orientation.toLowerCase();
-    final isLandscape = orientLower == 'l' || orientLower == 'landscape';
-
-    double pageWidth, pageHeight;
-    if (isLandscape) {
-      pageWidth = math.max(dimensions[0], dimensions[1]);
-      pageHeight = math.min(dimensions[0], dimensions[1]);
-    } else {
-      pageWidth = math.min(dimensions[0], dimensions[1]);
-      pageHeight = math.max(dimensions[0], dimensions[1]);
-    }
+    _installOutlineHooks();
 
     // Adicionar primeira página
-    _doc.addPage(MediaBox.fromDimensions(pageWidth, pageHeight),
-        userUnit: _userUnit);
+    _orientation = options.orientation.toLowerCase();
+    _addPageInternal(options.format ?? 'a4', null);
+    _events.publish('initialized');
   }
 
   // ==========================================================================
-  // PDF Version
+  // PDF Version, modes, helpers
   // ==========================================================================
 
   String get pdfVersion => _pdfVersion;
@@ -290,15 +459,156 @@ class JsPdf {
   /// ExtGState ativo na página atual, quando definido por [setGState].
   GState? get activeGState => _activeGState;
 
+  /// Indica se o hotfix [hotfixName] foi habilitado nas opções.
+  bool hasHotfix(String hotfixName) => _hotfixes.contains(hotfixName);
+
+  /// Muda para o modo de API "advanced" (coordenadas PDF com matriz de
+  /// mudança de base global). Quando [body] é informado, ele é executado e o
+  /// modo anterior é restaurado em seguida.
+  JsPdf advancedAPI([void Function(JsPdf pdf)? body]) {
+    final bool doSwitch = _apiMode == ApiMode.compat;
+    if (doSwitch) {
+      _switchToAdvancedApi();
+    }
+    if (body == null) {
+      return this;
+    }
+    body(this);
+    if (doSwitch) {
+      _switchToCompatApi();
+    }
+    return this;
+  }
+
+  /// Muda para o modo de API "compat" (padrão). Ver [advancedAPI].
+  JsPdf compatAPI([void Function(JsPdf pdf)? body]) {
+    final bool doSwitch = _apiMode == ApiMode.advanced;
+    if (doSwitch) {
+      _switchToCompatApi();
+    }
+    if (body == null) {
+      return this;
+    }
+    body(this);
+    if (doSwitch) {
+      _switchToAdvancedApi();
+    }
+    return this;
+  }
+
+  /// `true` quando o modo de API atual é "advanced".
+  bool isAdvancedAPI() => _apiMode == ApiMode.advanced;
+
+  /// Modo de API atual.
+  ApiMode get apiMode => _apiMode;
+
+  void _switchToAdvancedApi() {
+    saveGraphicsState();
+    _doc.out(
+      '${_matrixString(PdfMatrix(_scaleFactor, 0, 0, -_scaleFactor, 0, getPageHeight() * _scaleFactor))} cm',
+    );
+    setFontSize(getFontSize() / _scaleFactor);
+    _defaultPathOperation = 'n';
+    _apiMode = ApiMode.advanced;
+  }
+
+  void _switchToCompatApi() {
+    restoreGraphicsState();
+    _defaultPathOperation = 'S';
+    _apiMode = ApiMode.compat;
+  }
+
+  void _advancedApiModeTrap(String methodName) {
+    if (_apiMode != ApiMode.advanced) {
+      throw StateError(
+        "$methodName is only available in 'advanced' API mode. "
+        'You need to call advancedAPI() first.',
+      );
+    }
+  }
+
+  /// Formata [number] com a precisão de floats do documento.
+  String hpf(num number) => _hpf(number);
+
+  /// Converte [number] para pontos PDF (multiplica pelo fator de escala no
+  /// modo compatível; identidade no modo avançado).
+  double scale(num number) {
+    if (number.isNaN) {
+      throw ArgumentError('Invalid argument passed to jsPDF.scale');
+    }
+    return _apiMode == ApiMode.compat
+        ? number * _scaleFactor
+        : number.toDouble();
+  }
+
+  /// Define a precisão de posições (`setPrecision` do jsPDF).
+  JsPdf setPrecision(int value) {
+    _precision = value;
+    return this;
+  }
+
+  /// Precisão de posições definida por [setPrecision] ou nas opções.
+  int? get precision => _precision;
+
+  /// Define se o texto deve ser invertido (right-to-left) por padrão.
+  JsPdf setR2L(bool value) {
+    _r2l = value;
+    return this;
+  }
+
+  /// Retorna se o texto é invertido (right-to-left) por padrão.
+  bool getR2L() => _r2l;
+
+  // ==========================================================================
+  // File ID / creation date
+  // ==========================================================================
+
+  /// Define o identificador do arquivo (32 dígitos hexadecimais). Um valor
+  /// inválido ou ausente gera um identificador aleatório.
+  JsPdf setFileId([String? value]) {
+    _fileId = normalizeFileId(value);
+    return this;
+  }
+
+  /// Retorna o identificador do arquivo.
+  String getFileId() => _fileId;
+
+  /// Define a data de criação: [date] pode ser `DateTime`, uma data PDF
+  /// (`D:YYYYMMDDHHmmSS+HH'mm'`) ou `null` (agora).
+  JsPdf setCreationDate([Object? date]) {
+    final RegExp regexPdfCreationDate = RegExp(
+      r"^D:(20[0-2][0-9]|203[0-7]|19[7-9][0-9])(0[0-9]|1[0-2])([0-2][0-9]|3[0-1])(0[0-9]|1[0-9]|2[0-3])(0[0-9]|[1-5][0-9])(0[0-9]|[1-5][0-9])(\+0[0-9]|\+1[0-4]|-0[0-9]|-1[0-1])'(0[0-9]|[1-5][0-9])'?$",
+    );
+    if (date == null) {
+      _creationDate = convertDateToPDFDate(DateTime.now());
+    } else if (date is DateTime) {
+      _creationDate = convertDateToPDFDate(date);
+    } else if (date is String && regexPdfCreationDate.hasMatch(date)) {
+      _creationDate = date;
+    } else {
+      throw ArgumentError('Invalid argument passed to jsPDF.setCreationDate');
+    }
+    return this;
+  }
+
+  /// Retorna a data de criação como string PDF; com [type] `'jsDate'`
+  /// retorna um `DateTime`.
+  Object getCreationDate([String? type]) {
+    if (type == 'jsDate') {
+      return convertPDFDateToDate(_creationDate);
+    }
+    return _creationDate;
+  }
+
   // ==========================================================================
   // Font Management
   // ==========================================================================
 
   void _addStandardFonts() {
-    var keyIndex = 1;
-    for (final sf in standardFonts) {
-      final key = 'F$keyIndex';
-      final font = PdfFont(
+    int keyIndex = 1;
+    for (final StandardFont sf in standardFonts) {
+      final String key = 'F$keyIndex';
+      final PdfFont font = PdfFont(
         key: key,
         fontName: sf.fontName,
         fontStyle: sf.fontStyle,
@@ -314,35 +624,44 @@ class JsPdf {
     }
   }
 
+  /// Resolve a chave de fonte para [fontName]/[fontStyle] (padrões: fonte e
+  /// estilo ativos). Sem correspondência, usa Times (como o jsPDF), a menos
+  /// que [noFallback] seja `true` (retorna `null`).
+  String? getFontKey(
+      [String? fontName, String? fontStyle, bool noFallback = false]) {
+    final PdfFont active = _fonts[_activeFontKey]!;
+    final String name = fontName ?? active.fontName;
+    final String style = (fontStyle ?? active.fontStyle).toLowerCase();
+    final String nameLower = name.toLowerCase();
+    String? key = _fontmap[nameLower]?[style] ?? _fontmap[name]?[style];
+    if (key == null && !noFallback) {
+      key = _fontmap['times']?[style] ?? _fontmap['times']?['normal'] ?? 'F1';
+    }
+    return key;
+  }
+
   /// Define a fonte ativa.
-  JsPdf setFont(String fontName, {String fontStyle = 'normal'}) {
-    final nameLower = fontName.toLowerCase();
-    final styleLower = fontStyle.toLowerCase();
-    String? key;
-
-    if (_fontmap.containsKey(nameLower) &&
-        _fontmap[nameLower]!.containsKey(styleLower)) {
-      key = _fontmap[nameLower]![styleLower];
-    } else if (_fontmap.containsKey(fontName) &&
-        _fontmap[fontName]!.containsKey(styleLower)) {
-      key = _fontmap[fontName]![styleLower];
+  ///
+  /// [fontName] `null` mantém a família atual; [fontStyle] `null` mantém o
+  /// estilo atual. [fontWeight] (ex: `700`, `'bold'`) é combinado com o
+  /// estilo como em `combineFontStyleAndFontWeight`.
+  JsPdf setFont(String? fontName, {String? fontStyle, dynamic fontWeight}) {
+    String? style = fontStyle;
+    if (fontWeight != null) {
+      style = combineFontStyleAndFontWeight(style ?? 'normal', fontWeight);
     }
-
-    if (key == null) {
-      // Fallback para times normal
-      key = _fontmap['times']?['normal'] ?? 'F1';
-    }
-
-    _activeFontKey = key;
-    if (_putOnlyUsedFonts) {
-      _usedFonts[key] = true;
-    }
-
+    _activeFontKey = getFontKey(fontName, style)!;
     return this;
   }
 
-  /// Retorna a fonte ativa.
-  PdfFont getFont() => _fonts[_activeFontKey]!;
+  /// Retorna a fonte ativa ou, quando informados, a fonte correspondente a
+  /// [fontName]/[fontStyle].
+  PdfFont getFont([String? fontName, String? fontStyle]) {
+    if (fontName == null && fontStyle == null) {
+      return _fonts[_activeFontKey]!;
+    }
+    return _fonts[getFontKey(fontName, fontStyle)]!;
+  }
 
   /// Define o tamanho da fonte em pontos.
   JsPdf setFontSize(double size) {
@@ -365,8 +684,9 @@ class JsPdf {
 
   /// Retorna lista de fontes disponíveis.
   Map<String, List<String>> getFontList() {
-    final result = <String, List<String>>{};
-    for (final entry in _fontmap.entries) {
+    final Map<String, List<String>> result = <String, List<String>>{};
+    for (final MapEntry<String, Map<String, String>> entry
+        in _fontmap.entries) {
       result[entry.key] = entry.value.keys.toList();
     }
     return result;
@@ -460,43 +780,254 @@ class JsPdf {
     _fonts[key] = font;
     _fontmap.putIfAbsent(normalizedName, () => <String, String>{});
     _fontmap[normalizedName]![fontStyle.toLowerCase()] = key;
+    _events.publish('addFont', <dynamic>[font]);
     return this;
   }
 
   // ==========================================================================
-  // Font Size, Color, Style
+  // Text metrics
   // ==========================================================================
 
-  /// Define a cor do texto.
-  JsPdf setTextColor(dynamic ch1, [dynamic ch2, dynamic ch3]) {
-    _textColor = _buildColorString(ch1, ch2, ch3, pdfColorType: 'fill');
+  /// Larguras de cada caractere de [text], em frações do tamanho da fonte
+  /// (`getCharWidthsArray` do jsPDF).
+  ///
+  /// Usa as métricas reais das 14 fontes padrão (com kerning) ou as
+  /// métricas da fonte TrueType embarcada.
+  List<double> getCharWidthsArray(
+    String text, {
+    PdfFont? font,
+    double? fontSize,
+    double? charSpace,
+    Map<dynamic, dynamic>? widths,
+    Map<dynamic, dynamic>? kerning,
+    bool doKerning = true,
+  }) {
+    final PdfFont activeFont = font ?? getFont();
+    final double size = fontSize ?? getFontSize();
+    final double space = charSpace ?? getCharSpace();
+    final TTFFont? ttf = activeFont.metadata['ttf'] as TTFFont?;
+    final List<double> output = <double>[];
+
+    if (ttf != null && widths == null) {
+      for (int i = 0; i < text.length; i++) {
+        final double width =
+            ttf.widthOfGlyph(ttf.characterToGlyph(text.codeUnitAt(i))) +
+                space * (1000 / size);
+        output.add((width.isNaN ? 0 : width) / 1000);
+      }
+      return output;
+    }
+
+    final Map<dynamic, dynamic> w = widths ??
+        getFontWidths(activeFont.postScriptName) ??
+        const <dynamic, dynamic>{0: 1};
+    final Map<dynamic, dynamic> kern = kerning ??
+        getFontKerning(activeFont.postScriptName) ??
+        const <dynamic, dynamic>{};
+    final num widthsFractionOf = (w['fof'] as num?) ?? 1;
+    final num kerningFractionOf = (kern['fof'] as num?) ?? 1;
+    final num defaultCharWidth = (w[0] as num?) ?? widthsFractionOf;
+
+    int priorCharCode = 0;
+    for (int i = 0; i < text.length; i++) {
+      final int charCode = text.codeUnitAt(i);
+      double kerningValue = 0;
+      if (doKerning) {
+        final Object? pairs = kern[charCode];
+        if (pairs is Map && pairs[priorCharCode] is num) {
+          kerningValue = (pairs[priorCharCode] as num) / kerningFractionOf;
+        }
+      }
+      final num charWidth = (w[charCode] as num?) ?? defaultCharWidth;
+      output.add(charWidth / widthsFractionOf + kerningValue);
+      priorCharCode = charCode;
+    }
+    return output;
+  }
+
+  /// Largura de [text] em frações do tamanho da fonte
+  /// (`getStringUnitWidth` do jsPDF). Multiplique pelo tamanho da fonte e
+  /// divida por [scaleFactor] para obter unidades do documento.
+  double getStringUnitWidth(
+    String text, {
+    PdfFont? font,
+    double? fontSize,
+    double? charSpace,
+    bool doKerning = true,
+  }) {
+    final double size = fontSize ?? getFontSize();
+    final PdfFont activeFont = font ?? getFont();
+    final double space = charSpace ?? getCharSpace();
+    final String shaped = processArabic != null ? processArabic!(text) : text;
+    final TTFFont? ttf = activeFont.metadata['ttf'] as TTFFont?;
+    if (ttf != null) {
+      return ttf.widthOfString(shaped, size, space) / size;
+    }
+    return getCharWidthsArray(
+      shaped,
+      font: activeFont,
+      fontSize: size,
+      charSpace: space,
+      doKerning: doKerning,
+    ).fold<double>(0, (double sum, double value) => sum + value);
+  }
+
+  /// Largura de [text] em unidades do documento, com a fonte e o tamanho
+  /// atuais (`getTextWidth` do jsPDF).
+  double getTextWidth(String text) {
+    final double fontSize = getFontSize();
+    return getStringUnitWidth(text) * fontSize / _scaleFactor;
+  }
+
+  /// Dimensões de [text] (String, número ou lista de linhas) em unidades do
+  /// documento (`getTextDimensions` do jsPDF).
+  TextDimensions getTextDimensions(
+    dynamic text, {
+    double? fontSize,
+    PdfFont? font,
+    double? scaleFactor,
+    double? maxWidth,
+  }) {
+    final double size = fontSize ?? getFontSize();
+    final PdfFont activeFont = font ?? getFont();
+    final double k = scaleFactor ?? _scaleFactor;
+    List<String> lines;
+    if (text is num) {
+      lines = <String>[text.toString()];
+    } else if (text is String) {
+      lines = <String>[text];
+    } else if (text is List) {
+      lines = text.map((dynamic e) => e.toString()).toList();
+    } else {
+      throw ArgumentError(
+        'getTextDimensions expects text-parameter to be of type String or '
+        'type Number or an Array of Strings.',
+      );
+    }
+    if (maxWidth != null && maxWidth > 0) {
+      lines = <String>[
+        for (final String line in lines) ...splitTextToSize(line, maxWidth),
+      ];
+    }
+
+    double width = 0;
+    for (final String line in lines) {
+      final double tempWidth =
+          getStringUnitWidth(line, font: activeFont) * size;
+      if (width < tempWidth) {
+        width = tempWidth;
+      }
+    }
+    final int amountOfLines = width != 0 ? lines.length : 0;
+    final double height = math.max(
+      (amountOfLines * size * _lineHeightFactor -
+              size * (_lineHeightFactor - 1)) /
+          k,
+      0,
+    );
+    return TextDimensions(width / k, height);
+  }
+
+  /// Retorna métricas Canvas-like para o texto no contexto 2D.
+  Map<String, double> measureTextMetrics(
+    String text,
+    String fontName,
+    String fontStyle,
+    double fontSize,
+  ) {
+    final PdfFont font = _resolveFont(fontName, fontStyle);
+    final TTFFont? ttfFont = font.metadata['ttf'] as TTFFont?;
+    final double width =
+        getStringUnitWidth(text, font: font, fontSize: fontSize) * fontSize;
+    double ascent;
+    double descent;
+
+    if (ttfFont != null) {
+      ascent = ttfFont.ascender / 1000 * fontSize;
+      descent = ttfFont.decender.abs() / 1000 * fontSize;
+    } else {
+      ascent = fontSize * 0.8;
+      descent = fontSize * 0.2;
+    }
+
+    return <String, double>{
+      'width': width / _scaleFactor,
+      'actualBoundingBoxAscent': ascent / _scaleFactor,
+      'actualBoundingBoxDescent': descent / _scaleFactor,
+      'fontBoundingBoxAscent': ascent / _scaleFactor,
+      'fontBoundingBoxDescent': descent / _scaleFactor,
+    };
+  }
+
+  PdfFont _resolveFont(String fontName, String fontStyle) {
+    final String nameLower = fontName.toLowerCase();
+    final String styleLower = fontStyle.toLowerCase();
+    final String? key = _fontmap[nameLower]?[styleLower] ??
+        _fontmap[nameLower]?['normal'] ??
+        _fontmap[fontName]?[styleLower] ??
+        _fontmap[fontName]?['normal'];
+    return _fonts[key ?? _activeFontKey] ?? getFont();
+  }
+
+  // ==========================================================================
+  // Colors
+  // ==========================================================================
+
+  /// Define a cor do texto (cinza, RGB, CMYK ou string de cor).
+  JsPdf setTextColor(dynamic ch1, [dynamic ch2, dynamic ch3, dynamic ch4]) {
+    _textColor = encodeColorString(
+      ColorOptions(
+        ch1: ch1,
+        ch2: ch2,
+        ch3: ch3,
+        ch4: ch4,
+        pdfColorType: 'text',
+        precision: 3,
+      ),
+    );
     return this;
   }
 
-  /// Define a cor do traçado.
-  JsPdf setDrawColor(dynamic ch1, [dynamic ch2, dynamic ch3]) {
-    _drawColor = _buildColorString(ch1, ch2, ch3, pdfColorType: 'draw');
+  /// Retorna a cor do texto como `#rrggbb`.
+  String getTextColor() => decodeColorString(_textColor);
+
+  /// Define a cor do traçado (cinza, RGB, CMYK ou string de cor).
+  JsPdf setDrawColor(dynamic ch1, [dynamic ch2, dynamic ch3, dynamic ch4]) {
+    _drawColor = encodeColorString(
+      ColorOptions(
+        ch1: ch1,
+        ch2: ch2,
+        ch3: ch3,
+        ch4: ch4,
+        pdfColorType: 'draw',
+        precision: 2,
+      ),
+    );
     _doc.out(_drawColor);
     return this;
   }
 
-  /// Define a cor de preenchimento.
-  JsPdf setFillColor(dynamic ch1, [dynamic ch2, dynamic ch3]) {
-    _fillColor = _buildColorString(ch1, ch2, ch3, pdfColorType: 'fill');
+  /// Retorna a cor de traçado como `#rrggbb`.
+  String getDrawColor() => decodeColorString(_drawColor);
+
+  /// Define a cor de preenchimento (cinza, RGB, CMYK ou string de cor).
+  JsPdf setFillColor(dynamic ch1, [dynamic ch2, dynamic ch3, dynamic ch4]) {
+    _fillColor = encodeColorString(
+      ColorOptions(
+        ch1: ch1,
+        ch2: ch2,
+        ch3: ch3,
+        ch4: ch4,
+        pdfColorType: 'fill',
+        precision: 2,
+      ),
+    );
     _doc.out(_fillColor);
     return this;
   }
 
-  String _buildColorString(
-    dynamic ch1,
-    dynamic ch2,
-    dynamic ch3, {
-    String pdfColorType = 'fill',
-  }) {
-    return encodeColorString(
-      ColorOptions(ch1: ch1, ch2: ch2, ch3: ch3, pdfColorType: pdfColorType),
-    );
-  }
+  /// Retorna a cor de preenchimento como `#rrggbb`.
+  String getFillColor() => decodeColorString(_fillColor);
 
   // ==========================================================================
   // Line Style
@@ -505,212 +1036,456 @@ class JsPdf {
   /// Define a largura da linha.
   JsPdf setLineWidth(double width) {
     _lineWidth = width;
-    _doc.out('${_hpf(width * _scaleFactor)} w');
+    _doc.out('${_hpf(scale(width))} w');
     return this;
   }
 
-  /// Define o padrão de traço (dash).
-  JsPdf setLineDash(List<num> dashArray, [num dashPhase = 0]) {
-    _dashPattern = [
-      dashArray,
-      [dashPhase]
-    ];
-    final scaled = dashArray.map((d) => _hpf(d * _scaleFactor)).join(' ');
-    _doc.out('[$scaled] ${_hpf(dashPhase * _scaleFactor)} d');
+  /// Retorna a largura de linha atual (unidades do documento).
+  double getLineWidth() => _lineWidth;
+
+  /// Define o padrão de traço (dash). Lista vazia restaura a linha sólida.
+  JsPdf setLineDash([List<num>? dashArray, num? dashPhase]) {
+    final List<num> array = dashArray ?? const <num>[];
+    final num phase = dashPhase ?? 0;
+    if (phase.isNaN) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.setLineDash');
+    }
+    final String scaled = array.map((num d) => _hpf(scale(d))).join(' ');
+    _doc.out('[$scaled] ${_hpf(scale(phase))} d');
     return this;
   }
 
-  /// Define o estilo de junção de linhas.
+  /// Alias de [setLineDash] (`setLineDashPattern` do jsPDF).
+  JsPdf setLineDashPattern([List<num>? dashArray, num? dashPhase]) =>
+      setLineDash(dashArray, dashPhase);
+
+  int _capJoinId(dynamic style, String kind) {
+    final int? id = capJoinStyles[style];
+    if (id == null) {
+      throw ArgumentError(
+        "Line $kind style of '$style' is not recognized. "
+        'See or extend .CapJoinStyles property for valid styles',
+      );
+    }
+    return id;
+  }
+
+  /// Define o estilo de junção de linhas (ver [capJoinStyles]).
   JsPdf setLineJoin(dynamic style) {
-    int joinCode;
-    if (style is int) {
-      joinCode = style;
-    } else {
-      switch (style.toString()) {
-        case 'miter':
-          joinCode = 0;
-          break;
-        case 'round':
-          joinCode = 1;
-          break;
-        case 'bevel':
-          joinCode = 2;
-          break;
-        default:
-          joinCode = 0;
-      }
-    }
-    _doc.out('$joinCode j');
+    _lineJoinId = _capJoinId(style, 'join');
+    _doc.out('$_lineJoinId j');
     return this;
   }
 
-  /// Define o estilo de terminação de linha.
+  /// Define o estilo de terminação de linha (ver [capJoinStyles]).
   JsPdf setLineCap(dynamic style) {
-    int capCode;
-    if (style is int) {
-      capCode = style;
-    } else {
-      switch (style.toString()) {
-        case 'butt':
-          capCode = 0;
-          break;
-        case 'round':
-          capCode = 1;
-          break;
-        case 'square':
-          capCode = 2;
-          break;
-        default:
-          capCode = 0;
-      }
+    _lineCapId = _capJoinId(style, 'cap');
+    _doc.out('$_lineCapId J');
+    return this;
+  }
+
+  /// Define o limite de esquadria (`M`) das junções de linha.
+  JsPdf setLineMiterLimit(num length) {
+    if (length.isNaN) {
+      throw ArgumentError('Invalid argument passed to jsPDF.setLineMiterLimit');
     }
-    _doc.out('$capCode J');
+    _doc.out('${_hpf(scale(length))} M');
+    return this;
+  }
+
+  /// Alias de [setLineMiterLimit].
+  JsPdf setMiterLimit(num length) => setLineMiterLimit(length);
+
+  /// Retorna a altura de linha atual em pontos (tamanho × fator).
+  double getLineHeight() => _activeFontSize * _lineHeightFactor;
+
+  /// Define o fator de altura de linha (padrão 1.15 quando `null`/0).
+  JsPdf setLineHeightFactor([double? value]) {
+    _lineHeightFactor = (value == null || value == 0) ? 1.15 : value;
+    return this;
+  }
+
+  /// Retorna o fator de altura de linha.
+  double getLineHeightFactor() => _lineHeightFactor;
+
+  /// Define o espaçamento entre caracteres (unidades do documento).
+  JsPdf setCharSpace(double charSpace) {
+    if (charSpace.isNaN) {
+      throw ArgumentError('Invalid argument passed to jsPDF.setCharSpace');
+    }
+    _activeCharSpace = charSpace;
+    return this;
+  }
+
+  /// Retorna o espaçamento entre caracteres.
+  double getCharSpace() => _activeCharSpace ?? 0;
+
+  // ==========================================================================
+  // Coordinates
+  // ==========================================================================
+
+  /// Coordenada horizontal em pontos PDF.
+  double getHorizontalCoordinate(num value) => scale(value);
+
+  /// Coordenada vertical em pontos PDF (origem no canto inferior no modo
+  /// compatível).
+  double getVerticalCoordinate(num value) {
+    if (_apiMode == ApiMode.advanced) {
+      return value.toDouble();
+    }
+    final MediaBox box = _doc.pagesContext[_doc.currentPage]!.mediaBox;
+    return (box.topRightY - box.bottomLeftY) - scale(value);
+  }
+
+  /// [getHorizontalCoordinate] formatada com a precisão do documento.
+  String getHorizontalCoordinateString(num value) =>
+      _hpf(getHorizontalCoordinate(value));
+
+  /// [getVerticalCoordinate] formatada com a precisão do documento.
+  String getVerticalCoordinateString(num value) =>
+      _hpf(getVerticalCoordinate(value));
+
+  // ==========================================================================
+  // Matrices
+  // ==========================================================================
+
+  /// Matriz identidade (`unitMatrix` do jsPDF).
+  PdfMatrix get unitMatrix => PdfMatrix(1, 0, 0, 1, 0, 0);
+
+  /// Matriz identidade (`identityMatrix` do jsPDF).
+  PdfMatrix get identityMatrix => PdfMatrix(1, 0, 0, 1, 0, 0);
+
+  /// Multiplica duas matrizes (`matrixMult(m1, m2)` = `m2.multiply(m1)`).
+  PdfMatrix matrixMult(PdfMatrix m1, PdfMatrix m2) => m2.multiply(m1);
+
+  String _matrixString(PdfMatrix matrix) => matrix.join(' ', formatter: _hpf);
+
+  /// Concatena [matrix] à matriz de transformação atual (`cm`).
+  JsPdf setCurrentTransformationMatrix(PdfMatrix matrix) {
+    _doc.out('${_matrixString(matrix)} cm');
+    return this;
+  }
+
+  /// Insere um comentário no conteúdo da página atual.
+  JsPdf comment(String text) {
+    _doc.out('%$text');
     return this;
   }
 
   // ==========================================================================
-  // Drawing Primitives
+  // Path construction & painting
   // ==========================================================================
 
-  /// Estilo de desenho PDF.
-  String _getStyle(String? style) {
+  /// Indica se [style] é um estilo de path válido (ver [validStyles]).
+  bool isValidStyle(String? style) => validStyles.contains(style);
+
+  /// Define a operação de pintura usada quando nenhum estilo é informado.
+  JsPdf setDefaultPathOperation(String operator) {
+    if (isValidStyle(operator)) {
+      _defaultPathOperation = operator;
+    }
+    return this;
+  }
+
+  /// Converte um estilo jsPDF (`'S'`, `'F'`, `'FD'`, ...) no operador PDF.
+  String getStyle(String? style) {
     switch (style) {
       case 'D':
-      case null:
-        return 'S'; // stroke
+      case 'S':
+        return 'S';
       case 'F':
-        return 'f'; // fill
+        return 'f';
       case 'FD':
       case 'DF':
-        return 'B'; // fill + stroke
+        return 'B';
       case 'f':
       case 'f*':
       case 'B':
       case 'B*':
-        return style;
+        return style!;
       default:
-        return 'S';
+        return _defaultPathOperation;
     }
   }
 
-  /// Desenha uma linha de (x1,y1) a (x2,y2).
-  JsPdf line(double x1, double y1, double x2, double y2) {
-    if (_apiMode == ApiMode.compat) {
-      _doc.out(
-        '${_hpf(x1 * _scaleFactor)} ${_hpf(_transformY(y1) * _scaleFactor)} m '
-        '${_hpf(x2 * _scaleFactor)} ${_hpf(_transformY(y2) * _scaleFactor)} l S',
-      );
+  void _putStyle(String? style) {
+    if (style == '' || (_apiMode == ApiMode.advanced && style == null)) {
+      return;
+    }
+    _doc.out(getStyle(style));
+  }
+
+  void _checkStyle(String? style, String method) {
+    if (!isValidStyle(style)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.$method');
+    }
+  }
+
+  double _transformScaleY(num y) {
+    final double ty =
+        _apiMode == ApiMode.compat ? getPageHeight() - y : y.toDouble();
+    return scale(ty);
+  }
+
+  /// Usa o path atual como região de recorte (`W`, ou `W*` com
+  /// [rule] `'evenodd'`). Chame após um primitivo com estilo `''`.
+  JsPdf clip([String? rule]) {
+    _doc.out(rule == 'evenodd' ? 'W*' : 'W');
+    return this;
+  }
+
+  /// Recorte com a regra par-ímpar (`W*`).
+  JsPdf clipEvenOdd() => clip('evenodd');
+
+  /// Descarta o path atual sem pintá-lo (`n`).
+  JsPdf discardPath() {
+    _doc.out('n');
+    return this;
+  }
+
+  /// Fecha o subpath atual (`h`).
+  JsPdf close() {
+    _doc.out('h');
+    return this;
+  }
+
+  /// Traça o path atual (`S`).
+  JsPdf stroke() {
+    _doc.out('S');
+    return this;
+  }
+
+  /// Preenche o path atual (regra não-zero), opcionalmente com [pattern].
+  JsPdf fill([PatternData? pattern]) {
+    _fillWithOptionalPattern('f', pattern);
+    return this;
+  }
+
+  /// Preenche o path atual com a regra par-ímpar.
+  JsPdf fillEvenOdd([PatternData? pattern]) {
+    _fillWithOptionalPattern('f*', pattern);
+    return this;
+  }
+
+  /// Preenche e traça o path atual (regra não-zero).
+  JsPdf fillStroke([PatternData? pattern]) {
+    _fillWithOptionalPattern('B', pattern);
+    return this;
+  }
+
+  /// Preenche (par-ímpar) e traça o path atual.
+  JsPdf fillStrokeEvenOdd([PatternData? pattern]) {
+    _fillWithOptionalPattern('B*', pattern);
+    return this;
+  }
+
+  void _fillWithOptionalPattern(String style, PatternData? pattern) {
+    if (pattern != null) {
+      _fillWithPattern(pattern, style);
     } else {
-      _doc.out(
-        '${_hpf(x1)} ${_hpf(y1)} m ${_hpf(x2)} ${_hpf(y2)} l S',
-      );
+      _doc.out(style);
+    }
+  }
+
+  void _fillWithPattern(PatternData patternData, String style) {
+    String? patternId = _patternMap[patternData.key];
+    final PdfPattern? pattern = patternId == null ? null : _patterns[patternId];
+    if (pattern == null) {
+      throw ArgumentError('Unknown pattern key: ${patternData.key}');
+    }
+
+    if (pattern is ShadingPattern) {
+      _doc.out('q');
+      _doc.out(_clipRuleFromStyle(style));
+      if (pattern.gState != null) {
+        setGState(pattern.gState!);
+      }
+      _doc.out('${_matrixString(patternData.matrix ?? identityMatrix)} cm');
+      _doc.out('/$patternId sh');
+      _doc.out('Q');
+    } else if (pattern is TilingPattern) {
+      PdfMatrix matrix = PdfMatrix(1, 0, 0, -1, 0, getPageHeight());
+      if (patternData.matrix != null) {
+        matrix = matrix.multiply(patternData.matrix!);
+        patternId = _cloneTilingPattern(
+          pattern,
+          patternData.key,
+          patternData.boundingBox,
+          patternData.xStep,
+          patternData.yStep,
+          matrix,
+        ).id;
+      }
+      _doc.out('q');
+      _doc.out('/Pattern cs');
+      _doc.out('/$patternId scn');
+      if (pattern.gState != null) {
+        setGState(pattern.gState!);
+      }
+      _doc.out(style);
+      _doc.out('Q');
+    }
+  }
+
+  String _clipRuleFromStyle(String style) {
+    switch (style) {
+      case 'f':
+      case 'F':
+        return 'W n';
+      case 'f*':
+        return 'W* n';
+      case 'B':
+        return 'W S';
+      case 'B*':
+        return 'W* S';
+      case 'S':
+        return 'W S';
+      case 'n':
+        return 'W n';
+    }
+    return 'W n';
+  }
+
+  /// Inicia um novo subpath em ([x], [y]).
+  JsPdf moveTo(double x, double y) {
+    _doc.out('${_hpf(scale(x))} ${_hpf(_transformScaleY(y))} m');
+    return this;
+  }
+
+  /// Adiciona um segmento de reta até ([x], [y]).
+  JsPdf lineTo(double x, double y) {
+    _doc.out('${_hpf(scale(x))} ${_hpf(_transformScaleY(y))} l');
+    return this;
+  }
+
+  /// Adiciona uma curva de Bézier cúbica.
+  JsPdf curveTo(
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double x3,
+    double y3,
+  ) {
+    _doc.out(
+      <String>[
+        _hpf(scale(x1)),
+        _hpf(_transformScaleY(y1)),
+        _hpf(scale(x2)),
+        _hpf(_transformScaleY(y2)),
+        _hpf(scale(x3)),
+        _hpf(_transformScaleY(y3)),
+        'c',
+      ].join(' '),
+    );
+    return this;
+  }
+
+  /// Desenha uma linha de (x1,y1) a (x2,y2).
+  JsPdf line(double x1, double y1, double x2, double y2, [String? style]) {
+    if (x1.isNaN || y1.isNaN || x2.isNaN || y2.isNaN || !isValidStyle(style)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.line');
+    }
+    final List<List<num>> segment = <List<num>>[
+      <num>[x2 - x1, y2 - y1],
+    ];
+    if (_apiMode == ApiMode.compat) {
+      return lines(segment, x1, y1, const <num>[1, 1],
+          (style == null || style.isEmpty) ? 'S' : style);
+    }
+    return lines(segment, x1, y1, const <num>[1, 1]).stroke();
+  }
+
+  /// Desenha uma série de segmentos relativos (retas com 2 valores, curvas
+  /// de Bézier com 6 valores) a partir de ([x], [y]).
+  ///
+  /// [scale] multiplica os vetores; [closed] fecha o path antes de pintar.
+  JsPdf lines(
+    List<List<num>> lines,
+    double x,
+    double y, [
+    List<num>? scale,
+    String? style,
+    bool closed = false,
+  ]) {
+    final List<num> factors = scale ?? const <num>[1, 1];
+    if (x.isNaN || y.isNaN || factors.length < 2 || !isValidStyle(style)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.lines');
+    }
+
+    moveTo(x, y);
+    final double scaleX = factors[0].toDouble();
+    final double scaleY = factors[1].toDouble();
+    double x4 = x;
+    double y4 = y;
+    for (final List<num> leg in lines) {
+      if (leg.length == 2) {
+        x4 = leg[0] * scaleX + x4;
+        y4 = leg[1] * scaleY + y4;
+        lineTo(x4, y4);
+      } else if (leg.length >= 6) {
+        final double x2 = leg[0] * scaleX + x4;
+        final double y2 = leg[1] * scaleY + y4;
+        final double x3 = leg[2] * scaleX + x4;
+        final double y3 = leg[3] * scaleY + y4;
+        x4 = leg[4] * scaleX + x4;
+        y4 = leg[5] * scaleY + y4;
+        curveTo(x2, y2, x3, y3, x4, y4);
+      } else {
+        throw ArgumentError('Invalid arguments passed to jsPDF.lines');
+      }
+    }
+
+    if (closed) {
+      close();
+    }
+    _putStyle(style);
+    return this;
+  }
+
+  /// Constrói um path a partir de operações `{'op': 'm'|'l'|'c'|'h',
+  /// 'c': [coordenadas]}` (`path` do jsPDF). Não pinta o path.
+  JsPdf path(List<Map<String, dynamic>> lines) {
+    for (final Map<String, dynamic> leg in lines) {
+      final List<double> coords = ((leg['c'] as List<dynamic>?) ?? <dynamic>[])
+          .map((dynamic v) => (v as num).toDouble())
+          .toList();
+      switch (leg['op']) {
+        case 'm':
+          moveTo(coords[0], coords[1]);
+          break;
+        case 'l':
+          lineTo(coords[0], coords[1]);
+          break;
+        case 'c':
+          curveTo(
+              coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]);
+          break;
+        case 'h':
+          close();
+          break;
+      }
     }
     return this;
   }
 
   /// Desenha um retângulo.
   JsPdf rect(double x, double y, double w, double h, [String? style]) {
-    final op = _getStyle(style);
-    if (_apiMode == ApiMode.compat) {
-      _doc.out(
-        '${_hpf(x * _scaleFactor)} ${_hpf(_transformY(y) * _scaleFactor)} '
-        '${_hpf(w * _scaleFactor)} ${_hpf(-h * _scaleFactor)} re $op',
-      );
-    } else {
-      _doc.out('${_hpf(x)} ${_hpf(y)} ${_hpf(w)} ${_hpf(h)} re $op');
+    if (x.isNaN || y.isNaN || w.isNaN || h.isNaN || !isValidStyle(style)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.rect');
     }
+    final double height = _apiMode == ApiMode.compat ? -h : h;
+    _doc.out(
+      <String>[
+        _hpf(scale(x)),
+        _hpf(_transformScaleY(y)),
+        _hpf(scale(w)),
+        _hpf(scale(height)),
+        're',
+      ].join(' '),
+    );
+    _putStyle(style);
     return this;
-  }
-
-  /// Desenha um retângulo arredondado.
-  JsPdf roundedRect(
-    double x,
-    double y,
-    double w,
-    double h,
-    double rx,
-    double ry, [
-    String? style,
-  ]) {
-    final op = _getStyle(style);
-    final k = _apiMode == ApiMode.compat ? _scaleFactor : 1.0;
-    final MyArc = 4 / 3 * (math.sqrt(2) - 1);
-
-    final xVal = x * k;
-    final yVal = ((_apiMode == ApiMode.compat) ? _transformY(y) : y) * k;
-    final wVal = w * k;
-    final hVal = ((_apiMode == ApiMode.compat) ? -h : h) * k;
-    final rxVal = rx * k;
-    final ryVal = ry * k;
-
-    _doc.out('${_hpf(xVal + rxVal)} ${_hpf(yVal)} m');
-    _doc.out('${_hpf(xVal + wVal - rxVal)} ${_hpf(yVal)} l');
-    _doc.out(
-      '${_hpf(xVal + wVal - rxVal + MyArc * rxVal)} ${_hpf(yVal)} '
-      '${_hpf(xVal + wVal)} ${_hpf(yVal + ryVal - MyArc * ryVal)} '
-      '${_hpf(xVal + wVal)} ${_hpf(yVal + ryVal)} c',
-    );
-    _doc.out('${_hpf(xVal + wVal)} ${_hpf(yVal + hVal - ryVal)} l');
-    _doc.out(
-      '${_hpf(xVal + wVal)} ${_hpf(yVal + hVal - ryVal + MyArc * ryVal)} '
-      '${_hpf(xVal + wVal - rxVal + MyArc * rxVal)} ${_hpf(yVal + hVal)} '
-      '${_hpf(xVal + wVal - rxVal)} ${_hpf(yVal + hVal)} c',
-    );
-    _doc.out('${_hpf(xVal + rxVal)} ${_hpf(yVal + hVal)} l');
-    _doc.out(
-      '${_hpf(xVal + rxVal - MyArc * rxVal)} ${_hpf(yVal + hVal)} '
-      '${_hpf(xVal)} ${_hpf(yVal + hVal - ryVal + MyArc * ryVal)} '
-      '${_hpf(xVal)} ${_hpf(yVal + hVal - ryVal)} c',
-    );
-    _doc.out('${_hpf(xVal)} ${_hpf(yVal + ryVal)} l');
-    _doc.out(
-      '${_hpf(xVal)} ${_hpf(yVal + ryVal - MyArc * ryVal)} '
-      '${_hpf(xVal + rxVal - MyArc * rxVal)} ${_hpf(yVal)} '
-      '${_hpf(xVal + rxVal)} ${_hpf(yVal)} c',
-    );
-    _doc.out(op);
-    return this;
-  }
-
-  /// Desenha uma elipse.
-  JsPdf ellipse(double x, double y, double rx, double ry, [String? style]) {
-    final op = _getStyle(style);
-    final k = _apiMode == ApiMode.compat ? _scaleFactor : 1.0;
-    final lx = 4 / 3 * (math.sqrt(2) - 1) * rx * k;
-    final ly = 4 / 3 * (math.sqrt(2) - 1) * ry * k;
-    final xk = x * k;
-    final yk = ((_apiMode == ApiMode.compat) ? _transformY(y) : y) * k;
-    final rxk = rx * k;
-    final ryk = ry * k;
-
-    _doc.out('${_hpf(xk + rxk)} ${_hpf(yk)} m');
-    _doc.out(
-      '${_hpf(xk + rxk)} ${_hpf(yk - ly)} '
-      '${_hpf(xk + lx)} ${_hpf(yk - ryk)} '
-      '${_hpf(xk)} ${_hpf(yk - ryk)} c',
-    );
-    _doc.out(
-      '${_hpf(xk - lx)} ${_hpf(yk - ryk)} '
-      '${_hpf(xk - rxk)} ${_hpf(yk - ly)} '
-      '${_hpf(xk - rxk)} ${_hpf(yk)} c',
-    );
-    _doc.out(
-      '${_hpf(xk - rxk)} ${_hpf(yk + ly)} '
-      '${_hpf(xk - lx)} ${_hpf(yk + ryk)} '
-      '${_hpf(xk)} ${_hpf(yk + ryk)} c',
-    );
-    _doc.out(
-      '${_hpf(xk + lx)} ${_hpf(yk + ryk)} '
-      '${_hpf(xk + rxk)} ${_hpf(yk + ly)} '
-      '${_hpf(xk + rxk)} ${_hpf(yk)} c',
-    );
-    _doc.out(op);
-    return this;
-  }
-
-  /// Desenha um círculo.
-  JsPdf circle(double x, double y, double r, [String? style]) {
-    return ellipse(x, y, r, r, style);
   }
 
   /// Desenha um triângulo.
@@ -723,18 +1498,75 @@ class JsPdf {
     double y3, [
     String? style,
   ]) {
-    final op = _getStyle(style);
-    final k = _apiMode == ApiMode.compat ? _scaleFactor : 1.0;
-    final ty = _apiMode == ApiMode.compat
-        ? (double y) => _transformY(y)
-        : (double y) => y;
-
-    _doc.out(
-      '${_hpf(x1 * k)} ${_hpf(ty(y1) * k)} m '
-      '${_hpf(x2 * k)} ${_hpf(ty(y2) * k)} l '
-      '${_hpf(x3 * k)} ${_hpf(ty(y3) * k)} l h $op',
+    _checkStyle(style, 'triangle');
+    return lines(
+      <List<num>>[
+        <num>[x2 - x1, y2 - y1],
+        <num>[x3 - x2, y3 - y2],
+        <num>[x1 - x3, y1 - y3],
+      ],
+      x1,
+      y1,
+      const <num>[1, 1],
+      style,
+      true,
     );
+  }
+
+  /// Desenha um retângulo arredondado.
+  JsPdf roundedRect(
+    double x,
+    double y,
+    double w,
+    double h,
+    double rx,
+    double ry, [
+    String? style,
+  ]) {
+    _checkStyle(style, 'roundedRect');
+    final double myArc = 4 / 3 * (math.sqrt2 - 1);
+    final double rX = math.min(rx, w * 0.5);
+    final double rY = math.min(ry, h * 0.5);
+    return lines(
+      <List<num>>[
+        <num>[w - 2 * rX, 0],
+        <num>[rX * myArc, 0, rX, rY - rY * myArc, rX, rY],
+        <num>[0, h - 2 * rY],
+        <num>[0, rY * myArc, -(rX * myArc), rY, -rX, rY],
+        <num>[-w + 2 * rX, 0],
+        <num>[-(rX * myArc), 0, -rX, -(rY * myArc), -rX, -rY],
+        <num>[0, -h + 2 * rY],
+        <num>[0, -(rY * myArc), rX * myArc, -rY, rX, -rY],
+      ],
+      x + rX,
+      y,
+      const <num>[1, 1],
+      style,
+      true,
+    );
+  }
+
+  /// Desenha uma elipse.
+  JsPdf ellipse(double x, double y, double rx, double ry, [String? style]) {
+    if (x.isNaN || y.isNaN || rx.isNaN || ry.isNaN || !isValidStyle(style)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.ellipse');
+    }
+    final double lx = 4 / 3 * (math.sqrt2 - 1) * rx;
+    final double ly = 4 / 3 * (math.sqrt2 - 1) * ry;
+
+    moveTo(x + rx, y);
+    curveTo(x + rx, y - ly, x + lx, y - ry, x, y - ry);
+    curveTo(x - lx, y - ry, x - rx, y - ly, x - rx, y);
+    curveTo(x - rx, y + ly, x - lx, y + ry, x, y + ry);
+    curveTo(x + lx, y + ry, x + rx, y + ly, x + rx, y);
+    _putStyle(style);
     return this;
+  }
+
+  /// Desenha um círculo.
+  JsPdf circle(double x, double y, double r, [String? style]) {
+    _checkStyle(style, 'circle');
+    return ellipse(x, y, r, r, style);
   }
 
   // ==========================================================================
@@ -838,127 +1670,687 @@ class JsPdf {
   // Text
   // ==========================================================================
 
-  /// Insere texto no PDF.
+  /// Insere texto no PDF (`text` do jsPDF).
   ///
-  /// [text] pode ser uma string ou lista de strings (multilinha).
-  /// [x], [y] posição em unidades do documento.
+  /// [text] pode ser uma string (quebras de linha geram várias linhas) ou
+  /// uma lista de strings. [x], [y] são a posição em unidades do documento.
+  ///
+  /// Opções (equivalentes às do jsPDF): [align] (`left`, `center`, `right`,
+  /// `justify`), [baseline] (`alphabetic`, `ideographic`, `bottom`, `top`,
+  /// `middle`, `hanging`), [angle] (graus ou [PdfMatrix]),
+  /// [rotationDirection] (0 = horário, 1 = anti-horário), [charSpace],
+  /// [horizontalScale], [lineHeightFactor], [maxWidth] (quebra automática
+  /// via `splitTextToSize`), [renderingMode] (`fill`, `stroke`,
+  /// `fillThenStroke`, `invisible`, `fillAndAddForClipping`,
+  /// `strokeAndAddPathForClipping`,
+  /// `fillThenStrokeAndAddToPathForClipping`, `addToPathForClipping` ou
+  /// 0–7), [r2l] e as opções do BidiEngine ([isInputVisual],
+  /// [isOutputVisual], [isInputRtl], [isOutputRtl], [isSymmetricSwapping]),
+  /// repassadas aos plugins pelo evento `preProcessText`.
+  ///
+  /// [options] permite passar o mapa de opções no formato do jsPDF; os
+  /// parâmetros nomeados têm precedência. [transform] aplica uma matriz
+  /// arbitrária (somente no modo de API avançado).
+  ///
+  /// Eventos: `preProcessText` e `postProcessText` recebem um único argumento
+  /// `Map<String, dynamic>` mutável com as chaves `text`, `x`, `y`,
+  /// `options` e `mutex` (`pdfEscape`, `activeFontKey`, `fonts`,
+  /// `activeFontSize`, `isHex`), como no jsPDF.
   JsPdf text(
     dynamic text,
     double x,
     double y, {
-    double? angle,
+    dynamic angle,
     String? align,
     double? maxWidth,
     double? lineHeightFactor,
+    String? baseline,
+    int? rotationDirection,
+    double? charSpace,
+    double? horizontalScale,
+    dynamic renderingMode,
+    bool? stroke,
+    bool? r2l,
+    bool? isInputVisual,
+    bool? isOutputVisual,
+    bool? isInputRtl,
+    bool? isOutputRtl,
+    bool? isSymmetricSwapping,
+    Map<String, dynamic>? flags,
+    int? tabLen,
+    String? lang,
+    Map<String, dynamic>? options,
+    PdfMatrix? transform,
   }) {
-    final lines = text is List<String> ? text : [text.toString()];
-    final k = _apiMode == ApiMode.compat ? _scaleFactor : 1.0;
-    final fontSize = _activeFontSize;
-
-    // Calcular posição
-    var xPos = x * k;
-    var yPos = (_apiMode == ApiMode.compat ? _transformY(y) : y) * k;
-
-    final lhf = lineHeightFactor ?? _lineHeightFactor;
-    final lineHeight = fontSize * lhf;
-
-    // Alinhamento
-    // (simplificado para o porte inicial)
-
-    // Transformação por ângulo
-    PdfMatrix? tm;
-    if (angle != null && angle != 0) {
-      final rad = angle * math.pi / 180;
-      final c = math.cos(rad);
-      final s = math.sin(rad);
-      tm = PdfMatrix(c, s, -s, c, xPos, yPos);
-    }
-
-    _doc.out('BT');
-    _doc.out(_textColor);
-
-    if (tm != null) {
-      _doc.out('${tm.toString()} Tm');
-    } else {
-      _doc.out('${_hpf(xPos)} ${_hpf(yPos)} Td');
-    }
-
-    _doc.out('/${_activeFontKey} ${f2(fontSize)} Tf');
-
-    if (_charSpace != 0) {
-      _doc.out('${_hpf(_charSpace)} Tc');
-    }
-
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      final processedLine = _processTextLine(line);
-
-      if (i == 0) {
-        _doc.out(processedLine);
-      } else {
-        _doc.out('0 ${_hpf(-lineHeight)} Td $processedLine');
+    Map<String, dynamic> opts = <String, dynamic>{...?options};
+    void put(String key, Object? value) {
+      if (value != null) {
+        opts[key] = value;
       }
     }
 
-    _doc.out('ET');
+    put('angle', angle);
+    put('align', align);
+    put('maxWidth', maxWidth);
+    put('lineHeightFactor', lineHeightFactor);
+    put('baseline', baseline);
+    put('rotationDirection', rotationDirection);
+    put('charSpace', charSpace);
+    put('horizontalScale', horizontalScale);
+    put('renderingMode', renderingMode);
+    put('stroke', stroke);
+    put('R2L', r2l);
+    put('isInputVisual', isInputVisual);
+    put('isOutputVisual', isOutputVisual);
+    put('isInputRtl', isInputRtl);
+    put('isOutputRtl', isOutputRtl);
+    put('isSymmetricSwapping', isSymmetricSwapping);
+    put('flags', flags);
+    put('TabLen', tabLen);
+    put('lang', lang);
+
+    PdfMatrix? transformationMatrix;
+    if (transform != null) {
+      _advancedApiModeTrap(
+          'The transform parameter of text() with a Matrix value');
+      transformationMatrix = transform;
+    }
+
+    if (x.isNaN || y.isNaN || text == null) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.text');
+    }
+
+    List<dynamic> lines;
+    if (text is String) {
+      if (text.isEmpty) {
+        return this;
+      }
+      lines = text.contains(RegExp(r'[\r\n]'))
+          ? text.split(RegExp(r'\r\n|\r|\n'))
+          : <dynamic>[text];
+    } else if (text is List) {
+      if (text.isEmpty) {
+        return this;
+      }
+      for (final dynamic entry in text) {
+        if (entry is! String &&
+            !(entry is List && entry.isNotEmpty && entry[0] is String)) {
+          throw ArgumentError(
+              'Type of text must be string or Array. "$text" is not recognized.');
+        }
+      }
+      lines = List<dynamic>.from(text);
+    } else {
+      throw ArgumentError(
+          'Type of text must be string or Array. "$text" is not recognized.');
+    }
+
+    final double lineHeight = opts['lineHeightFactor'] is num
+        ? (opts['lineHeightFactor'] as num).toDouble()
+        : _lineHeightFactor;
+
+    // baseline
+    final double height = _activeFontSize / _scaleFactor;
+    final double descent = height * (lineHeight - 1);
+    switch (opts['baseline']) {
+      case 'bottom':
+        y -= descent;
+        break;
+      case 'top':
+        y += height - descent;
+        break;
+      case 'hanging':
+        y += height - 2 * descent;
+        break;
+      case 'middle':
+        y += height / 2 - descent;
+        break;
+    }
+
+    // multiline via maxWidth
+    final double splitWidth =
+        opts['maxWidth'] is num ? (opts['maxWidth'] as num).toDouble() : 0;
+    if (splitWidth > 0) {
+      lines = <dynamic>[
+        for (final dynamic line in lines)
+          ...splitTextToSize(
+              line is List ? line[0] as String : line as String, splitWidth),
+      ];
+    }
+
+    Map<String, dynamic> payload = <String, dynamic>{
+      'text': lines,
+      'x': x,
+      'y': y,
+      'options': opts,
+      'mutex': _textMutex(),
+    };
+    _events.publish('preProcessText', <dynamic>[payload]);
+    lines = _asTextList(payload['text']);
+    opts = (payload['options'] as Map<String, dynamic>?) ?? opts;
+
+    // angle
+    final Object? angleOption = opts['angle'];
+    if (transformationMatrix == null &&
+        angleOption is num &&
+        angleOption != 0) {
+      double radians = angleOption * math.pi / 180;
+      if (opts['rotationDirection'] == 0) {
+        radians = -radians;
+      }
+      if (_apiMode == ApiMode.advanced) {
+        radians = -radians;
+      }
+      final double c = math.cos(radians);
+      final double s = math.sin(radians);
+      transformationMatrix = PdfMatrix(c, s, -s, c, 0, 0);
+    } else if (angleOption is PdfMatrix) {
+      transformationMatrix = angleOption;
+    }
+    if (_apiMode == ApiMode.advanced && transformationMatrix == null) {
+      transformationMatrix = identityMatrix;
+    }
+
+    final StringBuffer xtra = StringBuffer();
+
+    // charSpace
+    final num? optionCharSpace = opts['charSpace'] as num?;
+    final double? effectiveCharSpace =
+        (optionCharSpace != null && optionCharSpace != 0)
+            ? optionCharSpace.toDouble()
+            : _activeCharSpace;
+    if (effectiveCharSpace != null) {
+      xtra.write('${_hpf(scale(effectiveCharSpace))} Tc\n');
+      _activeCharSpace ??= 0;
+    }
+
+    final Object? hScale = opts['horizontalScale'];
+    if (hScale is num) {
+      xtra.write('${_hpf(hScale * 100)} Tz\n');
+    }
+
+    // renderingMode
+    final int renderMode =
+        _renderingModeCode(opts['renderingMode'] ?? opts['stroke']);
+    final PageContext pageContext = _doc.pagesContext[_doc.currentPage]!;
+    if (renderMode != -1) {
+      xtra.write('$renderMode Tr\n');
+      pageContext.usedRenderingMode = renderMode;
+    } else if (pageContext.usedRenderingMode != -1) {
+      xtra.write('0 Tr\n');
+    }
+
+    // align
+    final String alignment = (opts['align'] as String?) ?? 'left';
+    final double leading = _activeFontSize * lineHeight;
+    final double pageWidth = getPageWidth();
+    final PdfFont activeFont = _fonts[_activeFontKey]!;
+    final double widthCharSpace = effectiveCharSpace ?? 0;
+    double justifyWidth = splitWidth;
+
+    double findWidth(String value) =>
+        getStringUnitWidth(
+          value,
+          font: activeFont,
+          charSpace: widthCharSpace,
+          fontSize: _activeFontSize,
+          doKerning: false,
+        ) *
+        _activeFontSize /
+        _scaleFactor;
+
+    final List<String> wordSpacingPerLine = <String>[];
+    List<dynamic> da = _transformTextToSpecialArray(lines);
+    List<double> lineWidths = <double>[];
+    if (alignment != 'left') {
+      lineWidths = da
+          .map((dynamic v) =>
+              findWidth(v is List ? v[0] as String : v as String))
+          .toList();
+    }
+    double prevWidth = 0;
+    if (alignment == 'right') {
+      x -= lineWidths[0];
+      lines = <dynamic>[];
+      for (int i = 0; i < da.length; i++) {
+        final double newX = i == 0
+            ? getHorizontalCoordinate(x)
+            : scale(prevWidth - lineWidths[i]);
+        final double newY = i == 0 ? getVerticalCoordinate(y) : -leading;
+        lines.add(<dynamic>[_lineText(da[i]), newX, newY]);
+        prevWidth = lineWidths[i];
+      }
+    } else if (alignment == 'center') {
+      x -= lineWidths[0] / 2;
+      lines = <dynamic>[];
+      for (int i = 0; i < da.length; i++) {
+        final double newX = i == 0
+            ? getHorizontalCoordinate(x)
+            : scale((prevWidth - lineWidths[i]) / 2);
+        final double newY = i == 0 ? getVerticalCoordinate(y) : -leading;
+        lines.add(<dynamic>[_lineText(da[i]), newX, newY]);
+        prevWidth = lineWidths[i];
+      }
+    } else if (alignment == 'left') {
+      lines = List<dynamic>.from(da);
+    } else if (alignment == 'justify' && activeFont.encoding == 'Identity-H') {
+      lines = <dynamic>[];
+      justifyWidth = justifyWidth != 0 ? justifyWidth : pageWidth;
+      double backToStartX = 0;
+      for (int l = 0; l < da.length; l++) {
+        final String lineText = _lineText(da[l]);
+        final double newY = l == 0 ? getVerticalCoordinate(y) : -leading;
+        final double newX = l == 0 ? getHorizontalCoordinate(x) : backToStartX;
+        if (l < da.length - 1) {
+          final List<String> words = lineText.split(' ');
+          final double spacing = words.length > 1
+              ? scale((justifyWidth - lineWidths[l]) / (words.length - 1))
+              : 0;
+          lines.add(<dynamic>['${words[0]} ', newX, newY]);
+          backToStartX = 0;
+          for (int i = 1; i < words.length; i++) {
+            final double shiftAmount =
+                (findWidth('${words[i - 1]} ${words[i]}') -
+                            findWidth(words[i])) *
+                        _scaleFactor +
+                    spacing;
+            lines.add(<dynamic>[
+              i == words.length - 1 ? words[i] : '${words[i]} ',
+              shiftAmount,
+              0,
+            ]);
+            backToStartX -= shiftAmount;
+          }
+        } else {
+          lines.add(<dynamic>[lineText, newX, newY]);
+        }
+      }
+      lines.add(<dynamic>['', backToStartX, 0]);
+    } else if (alignment == 'justify') {
+      lines = <dynamic>[];
+      justifyWidth = justifyWidth != 0 ? justifyWidth : pageWidth;
+      for (int l = 0; l < da.length; l++) {
+        final String lineText = _lineText(da[l]);
+        final double newY = l == 0 ? getVerticalCoordinate(y) : -leading;
+        final double newX = l == 0 ? getHorizontalCoordinate(x) : 0;
+        final int numSpaces = lineText.split(' ').length - 1;
+        final double spacing =
+            numSpaces > 0 ? (justifyWidth - lineWidths[l]) / numSpaces : 0;
+        wordSpacingPerLine.add(l < da.length - 1 ? _hpf(scale(spacing)) : '0');
+        lines.add(<dynamic>[lineText, newX, newY]);
+      }
+    } else {
+      throw ArgumentError(
+        'Unrecognized alignment option, use "left", "center", "right" or "justify".',
+      );
+    }
+
+    // R2L
+    final bool doReversing = opts['R2L'] is bool ? opts['R2L'] as bool : _r2l;
+    if (doReversing) {
+      lines = _processTextByFunction(
+        lines,
+        (String value) => value.split('').reversed.join(),
+      );
+    }
+
+    payload = <String, dynamic>{
+      'text': lines,
+      'x': x,
+      'y': y,
+      'options': opts,
+      'mutex': _textMutex(),
+    };
+    _events.publish('postProcessText', <dynamic>[payload]);
+    lines = _asTextList(payload['text']);
+    final Map<String, dynamic> mutex =
+        (payload['mutex'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+    bool isHex = mutex['isHex'] == true;
+
+    // Encoding / escaping
+    final TTFFont? ttfFont = activeFont.metadata['ttf'] as TTFFont?;
+    if (!isHex && ttfFont != null && activeFont.encoding == 'Identity-H') {
+      lines = _processTextByFunction(
+        lines,
+        (String value) => pdfEscape16(value, ttfFont),
+      );
+      isHex = true;
+    } else if (!isHex) {
+      final int tabWidth = (opts['TabLen'] as int?) ?? 9;
+      final String tabReplacement = ' ' * (tabWidth - 1);
+      lines = _processTextByFunction(
+        lines,
+        (String value) => pdfEscape(value.split('\t').join(tabReplacement)),
+      );
+    }
+
+    da = _transformTextToSpecialArray(lines);
+    final bool arrayVariant = da.isNotEmpty && da[0] is List;
+
+    String generatePosition(double posX, double posY, PdfMatrix? matrix) {
+      if (matrix != null) {
+        PdfMatrix m;
+        if (opts['angle'] is num) {
+          m = matrixMult(matrix, PdfMatrix(1, 0, 0, 1, posX, posY));
+        } else {
+          m = matrixMult(PdfMatrix(1, 0, 0, 1, posX, posY), matrix);
+        }
+        if (_apiMode == ApiMode.advanced) {
+          m = matrixMult(PdfMatrix(1, 0, 0, -1, 0, 0), m);
+        }
+        return '${_matrixString(m)} Tm\n';
+      }
+      return '${_hpf(posX)} ${_hpf(posY)} Td\n';
+    }
+
+    final List<String> rendered = <String>[];
+    for (int lineIndex = 0; lineIndex < da.length; lineIndex++) {
+      final dynamic entry = da[lineIndex];
+      String content;
+      double posX;
+      double posY;
+      if (arrayVariant) {
+        final List<dynamic> parts = entry as List<dynamic>;
+        content = isHex ? '<${parts[0]}>' : '(${parts[0]})';
+        posX = (parts[1] as num).toDouble();
+        posY = (parts[2] as num).toDouble();
+      } else {
+        content = isHex ? '<$entry>' : '($entry)';
+        posX = getHorizontalCoordinate(x);
+        posY = getVerticalCoordinate(y);
+      }
+      final String wordSpacing = lineIndex < wordSpacingPerLine.length
+          ? '${wordSpacingPerLine[lineIndex]} Tw\n'
+          : '';
+      if (lineIndex == 0 || arrayVariant) {
+        rendered.add(
+          wordSpacing +
+              generatePosition(posX, posY, transformationMatrix) +
+              content,
+        );
+      } else {
+        rendered.add(wordSpacing + content);
+      }
+    }
+
+    final String body =
+        '${arrayVariant ? rendered.join(' Tj\n') : rendered.join(' Tj\nT* ')} Tj\n';
+
+    final StringBuffer result = StringBuffer()
+      ..write('BT\n/')
+      ..write('$_activeFontKey ${_jsNumber(_activeFontSize)} Tf\n')
+      ..write('${_hpf(_activeFontSize * lineHeight)} TL\n')
+      ..write('$_textColor\n')
+      ..write(xtra.toString())
+      ..write(body)
+      ..write('ET');
+
+    _doc.out(result.toString());
+    _usedFonts[_activeFontKey] = true;
     return this;
+  }
+
+  /// Marca a fonte [fontKey] como usada, para que seja emitida mesmo com
+  /// `putOnlyUsedFonts` ativo (usado por plugins que escrevem texto via
+  /// operadores brutos, como SVG e AcroForm).
+  void markFontUsed(String fontKey) {
+    if (_fonts.containsKey(fontKey)) {
+      _usedFonts[fontKey] = true;
+    }
+  }
+
+  Map<String, dynamic> _textMutex() => <String, dynamic>{
+        'pdfEscape': pdfEscape,
+        'activeFontKey': _activeFontKey,
+        'fonts': _fonts,
+        'activeFontSize': _activeFontSize,
+        'isHex': false,
+      };
+
+  List<dynamic> _asTextList(Object? value) {
+    if (value is String) {
+      return <dynamic>[value];
+    }
+    if (value is List) {
+      return List<dynamic>.from(value);
+    }
+    return <dynamic>[];
+  }
+
+  String _lineText(dynamic entry) =>
+      entry is List ? entry[0] as String : entry as String;
+
+  List<dynamic> _transformTextToSpecialArray(List<dynamic> text) {
+    final List<dynamic> result = <dynamic>[];
+    for (final dynamic current in text) {
+      if (current is String) {
+        result.add(current);
+      } else if (current is List) {
+        if (current.length == 1 ||
+            (current.length >= 3 && current[1] == null && current[2] == null)) {
+          result.add(current[0]);
+        } else {
+          result.add(<dynamic>[current[0], current[1], current[2]]);
+        }
+      }
+    }
+    return result;
+  }
+
+  List<dynamic> _processTextByFunction(
+    List<dynamic> text,
+    String Function(String value) processingFunction,
+  ) {
+    return text.map((dynamic current) {
+      if (current is String) {
+        return processingFunction(current);
+      }
+      if (current is List && current.isNotEmpty && current[0] is String) {
+        return <dynamic>[
+          processingFunction(current[0] as String),
+          current.length > 1 ? current[1] : null,
+          current.length > 2 ? current[2] : null,
+        ];
+      }
+      return current;
+    }).toList();
+  }
+
+  int _renderingModeCode(Object? mode) {
+    switch (mode) {
+      case 0:
+      case false:
+      case 'fill':
+        return 0;
+      case 1:
+      case true:
+      case 'stroke':
+        return 1;
+      case 2:
+      case 'fillThenStroke':
+        return 2;
+      case 3:
+      case 'invisible':
+        return 3;
+      case 4:
+      case 'fillAndAddForClipping':
+        return 4;
+      case 5:
+      case 'strokeAndAddPathForClipping':
+        return 5;
+      case 6:
+      case 'fillThenStrokeAndAddToPathForClipping':
+        return 6;
+      case 7:
+      case 'addToPathForClipping':
+        return 7;
+    }
+    return -1;
+  }
+
+  /// Formata um número como o `toString` do JavaScript (sem `.0`).
+  String _jsNumber(double value) {
+    if (value == value.truncateToDouble() && value.abs() < 1e15) {
+      return value.toInt().toString();
+    }
+    return value.toString();
   }
 
   // ==========================================================================
   // Page Management
   // ==========================================================================
 
-  /// Adiciona uma nova página ao documento.
-  JsPdf addPage([dynamic format, String? orientation]) {
-    final List<double> dimensions = _resolvePageDimensions(format);
+  void _addPageInternal(dynamic format, String? orientation) {
+    if (orientation != null && orientation.isNotEmpty) {
+      _orientation = orientation.toLowerCase();
+    }
 
-    final orientLower = (orientation ?? 'portrait').toLowerCase();
-    final isLandscape = orientLower == 'l' || orientLower == 'landscape';
+    double? width;
+    double? height;
+    if (format is String) {
+      final List<double>? dimensions = getPageFormat(format.toLowerCase());
+      if (dimensions == null) {
+        throw ArgumentError('Invalid format: $format');
+      }
+      width = dimensions[0];
+      height = dimensions[1];
+    } else if (format is List && format.length >= 2) {
+      width = (format[0] as num).toDouble() * _scaleFactor;
+      height = (format[1] as num).toDouble() * _scaleFactor;
+    } else if (format != null) {
+      throw ArgumentError.value(
+          format, 'format', 'Expected page format name or [width, height].');
+    }
+    width ??= _format[0];
+    height ??= _format[1];
 
-    double pageWidth, pageHeight;
-    if (isLandscape) {
-      pageWidth = math.max(dimensions[0], dimensions[1]);
-      pageHeight = math.min(dimensions[0], dimensions[1]);
-    } else {
-      pageWidth = math.min(dimensions[0], dimensions[1]);
-      pageHeight = math.max(dimensions[0], dimensions[1]);
+    if (width > 14400 || height > 14400) {
+      width = math.min(14400, width);
+      height = math.min(14400, height);
+    }
+
+    _format = <double>[width, height];
+    if (_orientation.startsWith('l')) {
+      if (height > width) {
+        _format = <double>[height, width];
+      }
+    } else if (_orientation.startsWith('p')) {
+      if (width > height) {
+        _format = <double>[height, width];
+      }
     }
 
     _doc.addPage(
-      MediaBox.fromDimensions(pageWidth, pageHeight),
+      MediaBox.fromDimensions(_format[0], _format[1]),
       userUnit: _userUnit,
     );
 
-    // Emitir estados gráficos padrão na nova página
-    _doc.out('${_hpf(_lineWidth * _scaleFactor)} w');
+    setLineWidth(_lineWidth);
     _doc.out(_drawColor);
+    if (_lineCapId != 0) {
+      _doc.out('$_lineCapId J');
+    }
+    if (_lineJoinId != 0) {
+      _doc.out('$_lineJoinId j');
+    }
+    _events.publish('addPage', <dynamic>[_doc.currentPage]);
+  }
 
+  /// Adiciona uma nova página ao documento e a torna ativa.
+  ///
+  /// [format] pode ser um nome (`'a4'`, `'letter'`, ...) ou `[largura,
+  /// altura]` em unidades do documento; sem formato, usa o da página
+  /// anterior. [orientation] (`'p'`/`'l'`) também é herdada.
+  JsPdf addPage([dynamic format, String? orientation]) {
+    _addPageInternal(format, orientation);
+    return this;
+  }
+
+  /// Insere uma nova página antes da página [beforePage].
+  JsPdf insertPage(int beforePage) {
+    addPage();
+    movePage(_doc.currentPage, beforePage);
+    return this;
+  }
+
+  /// Move a página [targetPage] para a posição [beforePage].
+  JsPdf movePage(int targetPage, int beforePage) {
+    _doc.movePage(targetPage, beforePage);
+    return this;
+  }
+
+  /// Remove a página [targetPage].
+  JsPdf deletePage(int targetPage) {
+    _doc.deletePage(targetPage);
     return this;
   }
 
   /// Define a página ativa por número (1-based).
   JsPdf setPage(int pageNumber) {
-    if (pageNumber > 0 && pageNumber <= _doc.numberOfPages) {
-      _doc.setOutputDestination(_doc.pages[pageNumber]);
-    }
+    _doc.setPage(pageNumber);
     return this;
   }
 
   /// Retorna o número de páginas.
   int getNumberOfPages() => _doc.numberOfPages;
 
-  /// Retorna largura da página atual (em unidades do documento).
+  /// Informações da página [pageNumber] (1-based).
+  PageInfo getPageInfo(int pageNumber) {
+    if (pageNumber < 1 || pageNumber > _doc.numberOfPages) {
+      throw ArgumentError('Invalid argument passed to jsPDF.getPageInfo');
+    }
+    final PageContext context = _doc.pagesContext[pageNumber]!;
+    return PageInfo(
+      objId: context.objId,
+      pageNumber: pageNumber,
+      pageContext: context,
+    );
+  }
+
+  /// Informações da página cujo objeto PDF é [objId] (após a montagem).
+  PageInfo getPageInfoByObjId(int objId) {
+    for (int n = 1; n <= _doc.numberOfPages; n++) {
+      if (_doc.pagesContext[n]!.objId == objId) {
+        return getPageInfo(n);
+      }
+    }
+    throw ArgumentError('Invalid argument passed to jsPDF.getPageInfoByObjId');
+  }
+
+  /// Informações da página ativa.
+  PageInfo getCurrentPageInfo() {
+    final PageContext context = _doc.pagesContext[_doc.currentPage]!;
+    return PageInfo(
+      objId: context.objId,
+      pageNumber: _doc.currentPage,
+      pageContext: context,
+    );
+  }
+
+  /// Retorna largura da página (em unidades do documento).
   double getPageWidth([int? pageNumber]) {
-    pageNumber ??= _doc.currentPage;
-    final ctx = _doc.pagesContext[pageNumber]!;
+    final PageContext ctx = _doc.pagesContext[pageNumber ?? _doc.currentPage]!;
     return (ctx.mediaBox.topRightX - ctx.mediaBox.bottomLeftX) / _scaleFactor;
   }
 
-  /// Retorna altura da página atual (em unidades do documento).
+  /// Retorna altura da página (em unidades do documento).
   double getPageHeight([int? pageNumber]) {
-    pageNumber ??= _doc.currentPage;
-    final ctx = _doc.pagesContext[pageNumber]!;
+    final PageContext ctx = _doc.pagesContext[pageNumber ?? _doc.currentPage]!;
     return (ctx.mediaBox.topRightY - ctx.mediaBox.bottomLeftY) / _scaleFactor;
+  }
+
+  /// Define a largura da página [pageNumber] (unidades do documento).
+  JsPdf setPageWidth(int pageNumber, double value) {
+    final MediaBox box = _doc.pagesContext[pageNumber]!.mediaBox;
+    box.topRightX = value * _scaleFactor + box.bottomLeftX;
+    return this;
+  }
+
+  /// Define a altura da página [pageNumber] (unidades do documento).
+  JsPdf setPageHeight(int pageNumber, double value) {
+    final MediaBox box = _doc.pagesContext[pageNumber]!.mediaBox;
+    box.topRightY = value * _scaleFactor + box.bottomLeftY;
+    return this;
   }
 
   // ==========================================================================
@@ -967,7 +2359,7 @@ class JsPdf {
 
   /// Define propriedades do documento.
   JsPdf setDocumentProperties(Map<String, String> properties) {
-    for (final entry in properties.entries) {
+    for (final MapEntry<String, String> entry in properties.entries) {
       if (_documentProperties.containsKey(entry.key)) {
         _documentProperties[entry.key] = entry.value;
       }
@@ -979,9 +2371,13 @@ class JsPdf {
   JsPdf setProperties(Map<String, String> properties) =>
       setDocumentProperties(properties);
 
+  /// Retorna uma cópia das propriedades do documento.
+  Map<String, String> getDocumentProperties() =>
+      Map<String, String>.from(_documentProperties);
+
   /// Define zoom e layout de exibição.
   JsPdf setDisplayMode(dynamic zoom, [String? layout, String? pmode]) {
-    if (zoom is String || zoom is int) {
+    if (zoom is String || zoom is num) {
       _zoomMode = zoom.toString();
     }
     if (layout != null) _layoutMode = layout;
@@ -996,7 +2392,7 @@ class JsPdf {
   /// Salva o estado gráfico atual.
   JsPdf saveGraphicsState() {
     _doc.out('q');
-    _graphicsStateStack.add({
+    _graphicsStateStack.add(<String, dynamic>{
       'textColor': _textColor,
       'drawColor': _drawColor,
       'fillColor': _fillColor,
@@ -1011,7 +2407,7 @@ class JsPdf {
   JsPdf restoreGraphicsState() {
     _doc.out('Q');
     if (_graphicsStateStack.isNotEmpty) {
-      final state = _graphicsStateStack.removeLast();
+      final Map<String, dynamic> state = _graphicsStateStack.removeLast();
       _textColor = state['textColor'] as String;
       _drawColor = state['drawColor'] as String;
       _fillColor = state['fillColor'] as String;
@@ -1019,30 +2415,236 @@ class JsPdf {
       _activeFontKey = state['activeFontKey'] as String;
       _activeFontSize = state['activeFontSize'] as double;
     }
+    _activeGState = null;
     return this;
   }
 
-  /// Registra um ExtGState PDF e retorna seu identificador de recurso.
+  /// Registra um ExtGState PDF e retorna seu identificador de recurso
+  /// (`GS1`, `GS2`, ...). [key] é um apelido opcional usado por
+  /// [setGState] com uma string. Estados iguais são reutilizados.
   String addGState(GState gState, [String? key]) {
-    for (final entry in _gStates.entries) {
-      if (entry.value.equals(gState)) {
-        return entry.key;
+    if (key != null && _gStatesMap.containsKey(key)) {
+      return _gStatesMap[key]!;
+    }
+    GState? registered;
+    for (final GState existing in _gStates.values) {
+      if (existing.equals(gState)) {
+        registered = existing;
+        break;
       }
     }
-
-    final String id = key ?? 'GS${_gStates.length + 1}';
-    gState.id = id;
-    _gStates[id] = gState;
-    _gStatesMap[gState.toString()] = id;
-    return id;
+    if (registered == null) {
+      final String id = 'GS${_gStates.length + 1}';
+      gState.id = id;
+      _gStates[id] = gState;
+      registered = gState;
+    }
+    if (key != null) {
+      _gStatesMap[key] = registered.id;
+    }
+    _events.publish('addGState', <dynamic>[registered]);
+    return registered.id;
   }
 
-  /// Ativa um ExtGState no conteúdo da página atual.
-  JsPdf setGState(GState gState) {
-    final String id = addGState(gState);
-    _activeGState = _gStates[id];
-    _doc.out('/$id gs');
+  /// Ativa um ExtGState ([GState] ou apelido registrado por [addGState]).
+  JsPdf setGState(dynamic gState) {
+    GState? state;
+    if (gState is String) {
+      final String? id =
+          _gStatesMap[gState] ?? (_gStates.containsKey(gState) ? gState : null);
+      state = id == null ? null : _gStates[id];
+      if (state == null) {
+        throw ArgumentError('Unknown GState key: $gState');
+      }
+    } else if (gState is GState) {
+      state = _gStates[addGState(gState)];
+    } else {
+      throw ArgumentError.value(gState, 'gState', 'Expected GState or key.');
+    }
+    if (!state!.equals(_activeGState)) {
+      _doc.out('/${state.id} gs');
+      _activeGState = state;
+    }
     return this;
+  }
+
+  // ==========================================================================
+  // Patterns
+  // ==========================================================================
+
+  void _addPattern(String key, PdfPattern pattern) {
+    if (_patternMap.containsKey(key)) {
+      return;
+    }
+    final String prefix = pattern is ShadingPattern ? 'Sh' : 'P';
+    final String patternKey = '$prefix${_patterns.length + 1}';
+    pattern.id = patternKey;
+    _patternMap[key] = patternKey;
+    _patterns[patternKey] = pattern;
+    _events.publish('addPattern', <dynamic>[pattern]);
+  }
+
+  TilingPattern _cloneTilingPattern(
+    TilingPattern pattern,
+    String patternKey,
+    List<double>? boundingBox,
+    double? xStep,
+    double? yStep,
+    PdfMatrix? matrix,
+  ) {
+    final TilingPattern clone = TilingPattern(
+      boundingBox: boundingBox ?? pattern.boundingBox,
+      xStep: xStep ?? pattern.xStep,
+      yStep: yStep ?? pattern.yStep,
+      gState: pattern.gState,
+      matrix: matrix ?? pattern.matrix,
+    )..stream = pattern.stream;
+    final String key = '$patternKey\$\$${pattern.cloneIndex++}\$\$';
+    _addPattern(key, clone);
+    return clone;
+  }
+
+  /// Registra um [ShadingPattern] sob [key] (somente no modo avançado).
+  JsPdf addShadingPattern(String key, ShadingPattern pattern) {
+    _advancedApiModeTrap('addShadingPattern()');
+    _addPattern(key, pattern);
+    return this;
+  }
+
+  /// Inicia a gravação de um [TilingPattern]: os desenhos seguintes vão
+  /// para o padrão até [endTilingPattern] (somente no modo avançado).
+  JsPdf beginTilingPattern(TilingPattern pattern) {
+    _advancedApiModeTrap('beginTilingPattern()');
+    final List<double> box = pattern.boundingBox;
+    _beginNewRenderTarget(
+      box[0],
+      box[1],
+      box[2] - box[0],
+      box[3] - box[1],
+      pattern.matrix,
+    );
+    return this;
+  }
+
+  /// Finaliza o tiling pattern iniciado por [beginTilingPattern] e o
+  /// registra sob [key].
+  JsPdf endTilingPattern(String key, TilingPattern pattern) {
+    _advancedApiModeTrap('endTilingPattern()');
+    if (_renderTargetStack.isEmpty) {
+      throw StateError('endTilingPattern() without beginTilingPattern()');
+    }
+    final _RenderTargetFrame frame = _renderTargetStack.removeLast();
+    pattern.stream = _doc.endRenderTarget(frame.state).join('\n');
+    _restoreRenderTarget(frame);
+    _addPattern(key, pattern);
+    _events.publish('endTilingPattern', <dynamic>[pattern]);
+    return this;
+  }
+
+  /// Identificador de recurso (`Sh1`, `P2`, ...) do padrão [key], ou `null`.
+  String? getPatternId(String key) => _patternMap[key];
+
+  // ==========================================================================
+  // Form XObjects
+  // ==========================================================================
+
+  void _beginNewRenderTarget(
+    double x,
+    double y,
+    double width,
+    double height,
+    PdfMatrix? matrix,
+  ) {
+    final _RenderTargetFrame frame = _RenderTargetFrame(
+      state: _doc.beginRenderTarget(MediaBox.fromDimensions(width, height)),
+      x: _pageX,
+      y: _pageY,
+      width: width,
+      height: height,
+      matrix: _pageMatrix,
+    );
+    _renderTargetStack.add(frame);
+    _pageX = x;
+    _pageY = y;
+    _pageMatrix = matrix ?? identityMatrix;
+  }
+
+  void _restoreRenderTarget(_RenderTargetFrame frame) {
+    _pageX = frame.x;
+    _pageY = frame.y;
+    _pageMatrix = frame.matrix;
+  }
+
+  /// Inicia um form XObject: os desenhos seguintes são gravados nele até
+  /// [endFormObject]. [matrix] é a matriz do XObject.
+  JsPdf beginFormObject(
+    double x,
+    double y,
+    double width,
+    double height, [
+    PdfMatrix? matrix,
+  ]) {
+    _beginNewRenderTarget(x, y, width, height, matrix);
+    return this;
+  }
+
+  /// Finaliza o form XObject atual e o registra sob [key] (chaves repetidas
+  /// descartam o conteúdo gravado).
+  JsPdf endFormObject(String key) {
+    if (_renderTargetStack.isEmpty) {
+      throw StateError('endFormObject() without beginFormObject()');
+    }
+    final _RenderTargetFrame frame = _renderTargetStack.removeLast();
+    final double x = _pageX;
+    final double y = _pageY;
+    final PdfMatrix matrix = _pageMatrix;
+    final List<String> content = _doc.endRenderTarget(frame.state);
+    _restoreRenderTarget(frame);
+    if (_renderTargetMap.containsKey(key)) {
+      return this;
+    }
+    final String id = 'Xo${_renderTargets.length + 1}';
+    final _FormObject formObject = _FormObject(
+      id: id,
+      x: x,
+      y: y,
+      width: frame.width,
+      height: frame.height,
+      matrix: matrix,
+      content: content,
+    );
+    _renderTargetMap[key] = id;
+    _renderTargets[id] = formObject;
+    _events.publish('addFormObject', <dynamic>[id]);
+    return this;
+  }
+
+  /// Desenha o form XObject [key] com a transformação [matrix].
+  JsPdf doFormObject(String key, [PdfMatrix? matrix]) {
+    final _FormObject? formObject = _renderTargets[_renderTargetMap[key]];
+    if (formObject == null) {
+      throw ArgumentError('Unknown form object: $key');
+    }
+    _doc.out('q');
+    _doc.out('${_matrixString(matrix ?? identityMatrix)} cm');
+    _doc.out('/${formObject.id} Do');
+    _doc.out('Q');
+    return this;
+  }
+
+  /// Geometria do form XObject [key].
+  FormObjectInfo getFormObject(String key) {
+    final _FormObject? formObject = _renderTargets[_renderTargetMap[key]];
+    if (formObject == null) {
+      throw ArgumentError('Unknown form object: $key');
+    }
+    return FormObjectInfo(
+      x: formObject.x,
+      y: formObject.y,
+      width: formObject.width,
+      height: formObject.height,
+      matrix: formObject.matrix,
+    );
   }
 
   // ==========================================================================
@@ -1072,7 +2674,8 @@ class JsPdf {
         return browser.createPdfBlobUrl(_getArrayBuffer(pdfString));
       case 'datauristring':
       case 'dataurlstring':
-        final encoded = base64.encode(utf8.encode(pdfString));
+        final String encoded =
+            base64.encode(Uint8List.view(_getArrayBuffer(pdfString)));
         return 'data:application/pdf;base64,$encoded';
       default:
         return pdfString;
@@ -1088,38 +2691,6 @@ class JsPdf {
   // Internal Helpers
   // ==========================================================================
 
-  double _transformY(double y) {
-    if (_apiMode == ApiMode.compat) {
-      return getPageHeight() - y;
-    }
-    return y;
-  }
-
-  List<double> _resolvePageDimensions(dynamic format) {
-    if (format == null) {
-      final ctx = _doc.pagesContext[_doc.currentPage]!;
-      return <double>[
-        ctx.mediaBox.topRightX - ctx.mediaBox.bottomLeftX,
-        ctx.mediaBox.topRightY - ctx.mediaBox.bottomLeftY,
-      ];
-    }
-    if (format is String) {
-      final List<double>? dimensions = getPageFormat(format);
-      if (dimensions == null) {
-        throw ArgumentError('Invalid format: $format');
-      }
-      return dimensions;
-    }
-    if (format is List && format.length >= 2) {
-      return <double>[
-        (format[0] as num).toDouble() * _scaleFactor,
-        (format[1] as num).toDouble() * _scaleFactor,
-      ];
-    }
-    throw ArgumentError.value(
-        format, 'format', 'Expected page format name or [width, height].');
-  }
-
   String _buildDocument() {
     final PdfSecurity? security = _encryptionOptions == null
         ? null
@@ -1130,10 +2701,10 @@ class JsPdf {
             fileId: _fileId,
           );
 
-    final String? xmpContent = _xmpMetadata != null
-        ? buildXmpContent(_xmpMetadata!)
-        : null;
+    final String? xmpContent =
+        _xmpMetadata != null ? buildXmpContent(_xmpMetadata!) : null;
 
+    _doc.balanceGraphicsStateOnPages = _apiMode == ApiMode.advanced;
     return _doc.buildDocument(
       fileId: _fileId,
       creationDate: _creationDate,
@@ -1149,60 +2720,299 @@ class JsPdf {
   }
 
   void _putResources() {
+    final List<_DeferredResourceDictionary> deferred =
+        <_DeferredResourceDictionary>[];
     _putFonts();
     _putGStates();
     _putImages();
-    _doc.newObjectDeferredBegin(
-      _doc.resourceDictionaryObjId,
-      doOutput: true,
+    _putXObjects();
+    _putPatterns(deferred);
+    _events.publish('putResources');
+    _putRegisteredResources();
+    for (final _DeferredResourceDictionary dictionary in deferred) {
+      _putResourceDictionary(dictionary.resourcesOid, dictionary.objectOid);
+    }
+    _putResourceDictionary(_doc.resourceDictionaryObjId, 9007199254740991);
+    _events.publish('postPutResources');
+  }
+
+  void _putRegisteredResources() {
+    _resourceObjects.clear();
+    for (final MapEntry<String, Map<String, int Function()>> category
+        in _resourceWriters.entries) {
+      final Map<String, int> objects =
+          _resourceObjects.putIfAbsent(category.key, () => <String, int>{});
+      for (final MapEntry<String, int Function()> entry
+          in category.value.entries) {
+        objects[entry.key] = entry.value();
+      }
+    }
+  }
+
+  /// Registra um recurso nomeado no dicionário `/Resources` compartilhado.
+  ///
+  /// [category] é a chave do dicionário de recursos (`Pattern`, `Shading`,
+  /// `XObject`, `ExtGState`, `ColorSpace`, `Properties`, `Font`).
+  /// [writer] é chamado durante cada montagem do documento, deve emitir o
+  /// objeto (via [internal]) e retornar o número do objeto criado.
+  void registerResource(String category, String name, int Function() writer) {
+    _resourceWriters.putIfAbsent(
+        category, () => <String, int Function()>{})[name] = writer;
+  }
+
+  /// Remove um recurso registrado com [registerResource].
+  void unregisterResource(String category, String name) {
+    _resourceWriters[category]?.remove(name);
+  }
+
+  /// Indica se existe um recurso registrado com [name] em [category].
+  bool hasResource(String category, String name) =>
+      _resourceWriters[category]?.containsKey(name) ?? false;
+
+  /// Número do objeto de uma fonte já emitida (válido durante/após o build).
+  int fontObjectNumber(String fontKey) => _fonts[fontKey]?.objectNumber ?? -1;
+
+  /// Fontes registradas, indexadas pela chave de recurso (`F1`, `F2`, ...).
+  Map<String, PdfFont> get fontsByKey =>
+      Map<String, PdfFont>.unmodifiable(_fonts);
+
+  void _putXObjects() {
+    for (final _FormObject formObject in _renderTargets.values) {
+      formObject.objectNumber = _doc.newObject();
+      _doc.putStream(
+        data: formObject.content.join('\n'),
+        objectId: formObject.objectNumber,
+        encryptor: _doc.getEncryptor(formObject.objectNumber),
+        additionalKeyValues: <Map<String, String>>[
+          <String, String>{'key': 'Type', 'value': '/XObject'},
+          <String, String>{'key': 'Subtype', 'value': '/Form'},
+          <String, String>{
+            'key': 'BBox',
+            'value': '[${<double>[
+              formObject.x,
+              formObject.y,
+              formObject.x + formObject.width,
+              formObject.y + formObject.height,
+            ].map(_hpf).join(' ')}]',
+          },
+          <String, String>{
+            'key': 'Matrix',
+            'value': '[${_matrixString(formObject.matrix)}]',
+          },
+        ],
+      );
+      _doc.out('endobj');
+    }
+  }
+
+  String _interpolateAndEncodeRgbStream(
+    List<Map<String, dynamic>> colors,
+    int numberSamples,
+  ) {
+    final List<Map<String, dynamic>> stops = List<Map<String, dynamic>>.from(
+      colors,
     );
-    _doc.out('<<');
-    _putResourceDictionary();
+    if (stops.isEmpty) {
+      stops.add(<String, dynamic>{
+        'offset': 0.0,
+        'color': <num>[0, 0, 0],
+      });
+    }
+    if ((stops.first['offset'] as num) != 0) {
+      stops.insert(0, <String, dynamic>{
+        'offset': 0.0,
+        'color': stops.first['color'],
+      });
+    }
+    if ((stops.last['offset'] as num) != 1) {
+      stops.add(<String, dynamic>{
+        'offset': 1.0,
+        'color': stops.last['color'],
+      });
+    }
+
+    final List<double> tValues = <double>[];
+    final double dT = 1.0 / (numberSamples - 1);
+    for (double t = 0.0; t < 1.0; t += dT) {
+      tValues.add(t);
+    }
+    tValues.add(1.0);
+
+    final StringBuffer out = StringBuffer();
+    int index = 0;
+    for (final double t in tValues) {
+      while (
+          index < stops.length - 2 && t > (stops[index + 1]['offset'] as num)) {
+        index++;
+      }
+      final double a = (stops[index]['offset'] as num).toDouble();
+      final double b = (stops[index + 1]['offset'] as num).toDouble();
+      final double d = b == a ? 0 : (t - a) / (b - a);
+      final List<dynamic> aColor = stops[index]['color'] as List<dynamic>;
+      final List<dynamic> bColor = stops[index + 1]['color'] as List<dynamic>;
+      for (int c = 0; c < 3; c++) {
+        final int value =
+            ((1 - d) * (aColor[c] as num) + d * (bColor[c] as num)).round();
+        out.write(padd2Hex(value.toRadixString(16)));
+      }
+    }
+    return out.toString().trim();
+  }
+
+  void _putShadingPattern(ShadingPattern pattern, [int numberSamples = 21]) {
+    final int funcObjectNumber = _doc.newObject();
+    final String stream =
+        _interpolateAndEncodeRgbStream(pattern.colors, numberSamples);
+    _doc.putStream(
+      data: stream,
+      objectId: funcObjectNumber,
+      alreadyAppliedFilters: <String>['ASCIIHexDecode'],
+      encryptor: _doc.getEncryptor(funcObjectNumber),
+      additionalKeyValues: <Map<String, String>>[
+        <String, String>{'key': 'FunctionType', 'value': '0'},
+        <String, String>{'key': 'Domain', 'value': '[0.0 1.0]'},
+        <String, String>{'key': 'Size', 'value': '[$numberSamples]'},
+        <String, String>{'key': 'BitsPerSample', 'value': '8'},
+        <String, String>{'key': 'Range', 'value': '[0.0 1.0 0.0 1.0 0.0 1.0]'},
+        <String, String>{
+          'key': 'Decode',
+          'value': '[0.0 1.0 0.0 1.0 0.0 1.0]',
+        },
+      ],
+    );
+    _doc.out('endobj');
+
+    pattern.objectNumber = _doc.newObject();
+    _doc.out('<< /ShadingType ${pattern.type}');
+    _doc.out('/ColorSpace /DeviceRGB');
+    final List<double> c = pattern.coords;
+    final String coords = pattern.type == 2
+        ? '/Coords [${_hpf(c[0])} ${_hpf(c[1])} ${_hpf(c[2])} ${_hpf(c[3])}]'
+        : '/Coords [${_hpf(c[0])} ${_hpf(c[1])} ${_hpf(c[2])} ${_hpf(c[3])} '
+            '${_hpf(c[4])} ${_hpf(c[5])}]';
+    _doc.out(coords);
+    if (pattern.matrix != null) {
+      _doc.out('/Matrix [${_matrixString(pattern.matrix!)}]');
+    }
+    _doc.out('/Function $funcObjectNumber 0 R');
+    _doc.out('/Extend [true true]');
     _doc.out('>>');
     _doc.out('endobj');
   }
 
-  /// Retorna métricas Canvas-like para o texto no contexto 2D.
-  Map<String, double> measureTextMetrics(
-    String text,
-    String fontName,
-    String fontStyle,
-    double fontSize,
+  void _putTilingPattern(
+    TilingPattern pattern,
+    List<_DeferredResourceDictionary> deferred,
   ) {
-    final PdfFont font = _resolveFont(fontName, fontStyle);
-    final TTFFont? ttfFont = font.metadata['ttf'] as TTFFont?;
-    double width;
-    double ascent;
-    double descent;
-
-    if (ttfFont != null) {
-      width = ttfFont.widthOfString(text, fontSize, _charSpace);
-      ascent = ttfFont.ascender / 1000 * fontSize;
-      descent = ttfFont.decender.abs() / 1000 * fontSize;
-    } else {
-      width =
-          getStringWidthForFont(text, font.postScriptName) / 1000 * fontSize;
-      ascent = fontSize * 0.8;
-      descent = fontSize * 0.2;
-    }
-
-    return <String, double>{
-      'width': width / _scaleFactor,
-      'actualBoundingBoxAscent': ascent / _scaleFactor,
-      'actualBoundingBoxDescent': descent / _scaleFactor,
-      'fontBoundingBoxAscent': ascent / _scaleFactor,
-      'fontBoundingBoxDescent': descent / _scaleFactor,
-    };
+    final int resourcesObjectId = _doc.newObjectDeferred();
+    final int patternObjectId = _doc.newObject();
+    deferred.add(
+      _DeferredResourceDictionary(resourcesObjectId, patternObjectId),
+    );
+    pattern.objectNumber = patternObjectId;
+    _doc.putStream(
+      data: pattern.stream,
+      objectId: patternObjectId,
+      encryptor: _doc.getEncryptor(patternObjectId),
+      additionalKeyValues: <Map<String, String>>[
+        <String, String>{'key': 'Type', 'value': '/Pattern'},
+        <String, String>{'key': 'PatternType', 'value': '1'},
+        <String, String>{'key': 'PaintType', 'value': '1'},
+        <String, String>{'key': 'TilingType', 'value': '1'},
+        <String, String>{
+          'key': 'BBox',
+          'value': '[${pattern.boundingBox.map(_hpf).join(' ')}]',
+        },
+        <String, String>{'key': 'XStep', 'value': _hpf(pattern.xStep)},
+        <String, String>{'key': 'YStep', 'value': _hpf(pattern.yStep)},
+        <String, String>{
+          'key': 'Resources',
+          'value': '$resourcesObjectId 0 R',
+        },
+        if (pattern.matrix != null)
+          <String, String>{
+            'key': 'Matrix',
+            'value': '[${_matrixString(pattern.matrix!)}]',
+          },
+      ],
+    );
+    _doc.out('endobj');
   }
 
-  PdfFont _resolveFont(String fontName, String fontStyle) {
-    final String nameLower = fontName.toLowerCase();
-    final String styleLower = fontStyle.toLowerCase();
-    final String? key = _fontmap[nameLower]?[styleLower] ??
-        _fontmap[nameLower]?['normal'] ??
-        _fontmap[fontName]?[styleLower] ??
-        _fontmap[fontName]?['normal'];
-    return _fonts[key ?? _activeFontKey] ?? getFont();
+  void _putPatterns(List<_DeferredResourceDictionary> deferred) {
+    for (final PdfPattern pattern in _patterns.values) {
+      if (pattern is ShadingPattern) {
+        _putShadingPattern(pattern);
+      } else if (pattern is TilingPattern) {
+        _putTilingPattern(pattern, deferred);
+      }
+    }
+  }
+
+  void _installOutlineHooks() {
+    _events.subscribe('postPutResources', (List<dynamic> _) {
+      pluginData.remove('outlineNamesOid');
+      if (outline.root.children.isNotEmpty) {
+        final String rendered = outline.render(
+          objectIdAssigner: _doc.newObjectDeferred,
+          pageObjIdLookup: (int pageNumber) =>
+              _doc.pagesContext[pageNumber]?.objId ?? 0,
+          pageHeight: _doc.pagesContext[_doc.currentPage]!.mediaBox.topRightY,
+          destinationTop: (int pageNumber) {
+            final PageContext? context = _doc.pagesContext[pageNumber];
+            final MediaBox box =
+                (context ?? _doc.pagesContext[_doc.currentPage]!).mediaBox;
+            return _hpf(box.topRightY - box.bottomLeftY);
+          },
+          stringEncryptor: (String value, int objectId) =>
+              _doc.getEncryptor(objectId)(value),
+        );
+        final RegExp objectHeader = RegExp(r'^(\d+) 0 obj$');
+        for (final String line in rendered.split('\n')) {
+          final RegExpMatch? match = objectHeader.firstMatch(line);
+          if (match != null) {
+            _doc.newObjectDeferredBegin(int.parse(match.group(1)!));
+          }
+          _doc.out(line);
+        }
+      }
+
+      if (outline.createNamedDestinations) {
+        final List<int> destinations = <int>[];
+        for (int i = 1; i <= _doc.numberOfPages; i++) {
+          destinations.add(_doc.newObject());
+          _doc.out(
+            '<< /D[${_doc.pagesContext[i]!.objId} 0 R /XYZ null null null]>> endobj',
+          );
+        }
+        final int names2Oid = _doc.newObject();
+        final StringBuffer names = StringBuffer('<< /Names [ ');
+        for (int i = 0; i < destinations.length; i++) {
+          names.write('(page_${i + 1})${destinations[i]} 0 R');
+        }
+        names.write(' ] >>');
+        _doc.out(names.toString());
+        _doc.out('endobj');
+        final int namesOid = _doc.newObject();
+        _doc.out('<< /Dests $names2Oid 0 R');
+        _doc.out('>>');
+        _doc.out('endobj');
+        pluginData['outlineNamesOid'] = namesOid;
+      }
+    });
+
+    _events.subscribe('putCatalog', (List<dynamic> _) {
+      if (outline.root.children.isNotEmpty) {
+        _doc.out('/Outlines ${outline.root.id} 0 R');
+        final Object? namesOid = pluginData['outlineNamesOid'];
+        if (outline.createNamedDestinations && namesOid != null) {
+          _doc.out('/Names $namesOid 0 R');
+        }
+        if (_pageMode == null) {
+          _doc.out('/PageMode /UseOutlines');
+        }
+      }
+    });
   }
 
   void _putGStates() {
@@ -1241,7 +3051,8 @@ class JsPdf {
         _doc.out('/Length ${image.sMask!.length}');
         _doc.out('>>');
         _doc.out('stream');
-        _doc.out(uint8ArrayToBinaryString(image.sMask!));
+        _doc.out(_doc.getEncryptor(image.sMaskObjectId)(
+            uint8ArrayToBinaryString(image.sMask!)));
         _doc.out('endstream');
         _doc.out('endobj');
       }
@@ -1269,7 +3080,8 @@ class JsPdf {
       _doc.out('/Length ${image.data.length}');
       _doc.out('>>');
       _doc.out('stream');
-      _doc.out(uint8ArrayToBinaryString(image.data));
+      _doc.out(_doc
+          .getEncryptor(image.objectId)(uint8ArrayToBinaryString(image.data)));
       _doc.out('endstream');
       _doc.out('endobj');
     }
@@ -1336,35 +3148,6 @@ class JsPdf {
     }
   }
 
-  void _putResourceDictionary() {
-    _doc.out('/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]');
-
-    // Fonts
-    _doc.out('/Font <<');
-    for (final font in _fonts.values) {
-      if (_putOnlyUsedFonts && !_usedFonts.containsKey(font.key)) {
-        continue;
-      }
-      _doc.out('/${font.key} ${font.objectNumber} 0 R');
-    }
-    _doc.out('>>');
-
-    if (_gStates.isNotEmpty) {
-      _doc.out('/ExtGState <<');
-      for (final entry in _gStates.entries) {
-        _doc.out('/${entry.key} ${entry.value.objectNumber} 0 R');
-      }
-      _doc.out('>>');
-    }
-
-    // XObjects (imagens, etc.) - placeholder
-    _doc.out('/XObject <<');
-    for (final PdfImage image in _images) {
-      _doc.out('/I${image.index} ${image.objectId} 0 R');
-    }
-    _doc.out('>>');
-  }
-
   PdfImage _processImage(dynamic imageData, {String? format, String? alias}) {
     final Uint8List bytes = _normalizeImageBytes(imageData);
     final String imageAlias = alias ?? sHashCode(bytes).toRadixString(16);
@@ -1417,6 +3200,12 @@ class JsPdf {
       )..index = result.index;
     } else if (imageType == 'BMP') {
       image = processBMP(bytes, _images.length + 1, imageAlias);
+    } else if (imageType == 'GIF89A' ||
+        imageType == 'GIF87A' ||
+        imageType == 'GIF') {
+      image = processGIF89A(bytes, _images.length + 1, imageAlias);
+    } else if (imageType == 'WEBP') {
+      image = processWEBP(bytes, _images.length + 1, imageAlias);
     } else {
       throw UnsupportedError('Unsupported image format: $imageType.');
     }
@@ -1463,6 +3252,18 @@ class JsPdf {
     double? sourceWidth,
     double? sourceHeight,
   }) {
+    if (_apiMode == ApiMode.advanced) {
+      // As in jsPDF's addImage: in "advanced" mode coordinates are user
+      // space (y down, already scaled by the base-change matrix), and the
+      // image is drawn bottom up.
+      _doc.out('q');
+      _doc.out(
+          '${_hpf(width)} 0 0 ${_hpf(height)} ${_hpf(x)} ${_hpf(y + height)} cm');
+      _doc.out('1 0 0 -1 0 0 cm');
+      _doc.out('/I${image.index} Do');
+      _doc.out('Q');
+      return;
+    }
     final double scaledX = x * _scaleFactor;
     final double scaledY = (getPageHeight() - y - height) * _scaleFactor;
     final double scaledWidth = width * _scaleFactor;
@@ -1521,15 +3322,6 @@ class JsPdf {
     return base64.decode(file.replaceAll(RegExp(r'\s+'), ''));
   }
 
-  String _processTextLine(String line) {
-    final PdfFont font = getFont();
-    final TTFFont? ttfFont = font.metadata['ttf'] as TTFFont?;
-    if (ttfFont != null && font.encoding == 'Identity-H') {
-      return '<${pdfEscape16(line, ttfFont)}> Tj';
-    }
-    return '(${pdfEscape(line)}) Tj';
-  }
-
   ByteBuffer _getArrayBuffer(String data) {
     final len = data.length;
     final ab = Uint8List(len);
@@ -1539,16 +3331,140 @@ class JsPdf {
     return ab.buffer;
   }
 
+  void _putResourceDictionary(int resourcesOid, int objectOid) {
+    _doc.newObjectDeferredBegin(resourcesOid, doOutput: true);
+    _doc.out('<<');
+    _doc.out('/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]');
+
+    // Fonts
+    _doc.out('/Font <<');
+    for (final PdfFont font in _fonts.values) {
+      if (_putOnlyUsedFonts && !_usedFonts.containsKey(font.key)) {
+        continue;
+      }
+      _doc.out('/${font.key} ${font.objectNumber} 0 R');
+    }
+    for (final MapEntry<String, int> entry
+        in (_resourceObjects['Font'] ?? const <String, int>{}).entries) {
+      _doc.out('/${entry.key} ${entry.value} 0 R');
+    }
+    _doc.out('>>');
+
+    // Shading patterns
+    final Map<String, int> extraShadings =
+        _resourceObjects['Shading'] ?? const <String, int>{};
+    if (_patterns.isNotEmpty || extraShadings.isNotEmpty) {
+      _doc.out('/Shading <<');
+      for (final MapEntry<String, PdfPattern> entry in _patterns.entries) {
+        if (entry.value is ShadingPattern && entry.value.objectNumber >= 0) {
+          _doc.out('/${entry.key} ${entry.value.objectNumber} 0 R');
+        }
+      }
+      for (final MapEntry<String, int> entry in extraShadings.entries) {
+        _doc.out('/${entry.key} ${entry.value} 0 R');
+      }
+      _events.publish('putShadingPatternDict');
+      _doc.out('>>');
+    }
+
+    // Tiling patterns (only objects defined before [objectOid])
+    final Map<String, int> extraPatterns =
+        _resourceObjects['Pattern'] ?? const <String, int>{};
+    if (_patterns.isNotEmpty || extraPatterns.isNotEmpty) {
+      _doc.out('/Pattern <<');
+      for (final MapEntry<String, PdfPattern> entry in _patterns.entries) {
+        if (entry.value is TilingPattern &&
+            entry.value.objectNumber >= 0 &&
+            entry.value.objectNumber < objectOid) {
+          _doc.out('/${entry.key} ${entry.value.objectNumber} 0 R');
+        }
+      }
+      for (final MapEntry<String, int> entry in extraPatterns.entries) {
+        if (entry.value < objectOid) {
+          _doc.out('/${entry.key} ${entry.value} 0 R');
+        }
+      }
+      _events.publish('putTilingPatternDict');
+      _doc.out('>>');
+    }
+
+    // ExtGState
+    final Map<String, int> extraGStates =
+        _resourceObjects['ExtGState'] ?? const <String, int>{};
+    if (_gStates.isNotEmpty || extraGStates.isNotEmpty) {
+      _doc.out('/ExtGState <<');
+      for (final MapEntry<String, GState> entry in _gStates.entries) {
+        if (entry.value.objectNumber >= 0) {
+          _doc.out('/${entry.key} ${entry.value.objectNumber} 0 R');
+        }
+      }
+      for (final MapEntry<String, int> entry in extraGStates.entries) {
+        _doc.out('/${entry.key} ${entry.value} 0 R');
+      }
+      _events.publish('putGStateDict');
+      _doc.out('>>');
+    }
+
+    // XObjects (form objects, imagens, ...)
+    _doc.out('/XObject <<');
+    for (final _FormObject formObject in _renderTargets.values) {
+      if (formObject.objectNumber >= 0) {
+        _doc.out('/${formObject.id} ${formObject.objectNumber} 0 R');
+      }
+    }
+    for (final PdfImage image in _images) {
+      _doc.out('/I${image.index} ${image.objectId} 0 R');
+    }
+    for (final MapEntry<String, int> entry
+        in (_resourceObjects['XObject'] ?? const <String, int>{}).entries) {
+      _doc.out('/${entry.key} ${entry.value} 0 R');
+    }
+    _events.publish('putXobjectDict');
+    _doc.out('>>');
+
+    const Set<String> handledCategories = <String>{
+      'Font',
+      'Shading',
+      'Pattern',
+      'ExtGState',
+      'XObject',
+    };
+    for (final MapEntry<String, Map<String, int>> category
+        in _resourceObjects.entries) {
+      if (handledCategories.contains(category.key) || category.value.isEmpty) {
+        continue;
+      }
+      _doc.out('/${category.key} <<');
+      for (final MapEntry<String, int> entry in category.value.entries) {
+        _doc.out('/${entry.key} ${entry.value} 0 R');
+      }
+      _doc.out('>>');
+    }
+    _events.publish('putResourceDictionary');
+    _doc.out('>>');
+    _doc.out('endobj');
+  }
+
   // ==========================================================================
   // Internal API (para uso dos módulos/plugins)
   // ==========================================================================
 
   /// Acesso interno para os módulos.
   PdfDocumentBuilder get internal => _doc;
+
+  /// Barramento de eventos do documento.
   PubSub get events => _events;
+
+  /// Fator de escala (pontos por unidade do documento).
   double get scaleFactor => _scaleFactor;
-  double get charSpace => _charSpace;
+
+  /// Espaçamento entre caracteres atual (ver [getCharSpace]).
+  double get charSpace => getCharSpace();
+
+  /// Cor de texto atual como operador PDF (ex: `0 g`).
   String get textColor => _textColor;
+
+  /// Fator de altura de linha atual.
   double get lineHeightFactor => _lineHeightFactor;
 
   /// Emite operadores PDF brutos na página atual.

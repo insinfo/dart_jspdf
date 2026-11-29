@@ -1,0 +1,12 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  exclude:
+    - referencias/**
+    - build/**
+
+linter:
+  rules:
+    # Getter/setter pairs intentionally mirror jsPDF's JavaScript properties
+    # (and keep room for validation without breaking the public API).
+    unnecessary_getters_setters: false

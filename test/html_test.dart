@@ -71,6 +71,44 @@ void main() {
       expect(pdf.textCalls.single.text, equals('Hello'));
     });
   });
+
+  group('HtmlWorker (jsPDF worker semantics)', () {
+    test('normalizeMargin and scale', () {
+      expect(HtmlToPdfOptions.normalizeMargin(5), <double>[5, 5, 5, 5]);
+      expect(
+          HtmlToPdfOptions.normalizeMargin(<num>[1, 2]), <double>[1, 2, 1, 2]);
+      expect(HtmlToPdfOptions.normalizeMargin(<num>[1, 2, 3, 4]),
+          <double>[1, 2, 3, 4]);
+      expect(const HtmlToPdfOptions(width: 190, windowWidth: 950).scale, 0.2);
+      expect(const HtmlToPdfOptions(width: 190).scale, 1);
+    });
+
+    test('htmlAsync falls back to the textual renderer without DOM', () async {
+      final pdf = _FakePdf(pageHeight: 200);
+      dynamic callbackPdf;
+      final result = await htmlAsync(pdf, '<p>Async</p>',
+          options: HtmlToPdfOptions(callback: (dynamic p) => callbackPdf = p));
+      expect(identical(result, pdf), isTrue);
+      expect(identical(callbackPdf, pdf), isTrue);
+      expect(pdf.textCalls.single.text, 'Async');
+    }, testOn: 'vm'); // Sem DOM: no browser o worker usa o html2canvas.
+
+    test('setMargin and worker helpers', () async {
+      final pdf = _FakePdf(pageHeight: 200);
+      final worker = htmlWorker(pdf).setMargin(<num>[10, 20]).from('<p>M</p>');
+      expect(worker.state.options.margin, <double>[10, 20, 10, 20]);
+      expect(worker.usesDomRenderer, isFalse);
+      await worker.toPdfAsync();
+      expect(pdf.textCalls.single.x, 20);
+      expect(pdf.textCalls.single.y, 10);
+      await expectLater(worker.toCanvas(), throwsUnsupportedError);
+    }, testOn: 'vm'); // Sem DOM: no browser o worker usa o html2canvas.
+
+    test('non-string sources are rejected on the VM', () {
+      expect(() => HtmlWorker(pdf: _FakePdf()).from(Object()),
+          throwsArgumentError);
+    });
+  });
 }
 
 class _FakePdf {

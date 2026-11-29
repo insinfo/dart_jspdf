@@ -2,6 +2,7 @@
 ///
 /// Implementado em Dart puro para manter zero dependências externas e
 /// compatibilidade Web/VM.
+library;
 
 const Map<String, int> pdfPermissionOptions = <String, int>{
   'print': 4,

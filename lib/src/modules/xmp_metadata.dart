@@ -4,6 +4,7 @@
 /// in the root catalog.
 ///
 /// Ported from modules/xmp_metadata.js of jsPDF.
+library;
 
 /// Holds the XMP metadata configuration for a document.
 class XmpMetadataConfig {

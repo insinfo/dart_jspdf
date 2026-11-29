@@ -1,4 +1,5 @@
 import 'pdf_security.dart';
+import 'pubsub.dart';
 import 'libs/zlib_codec.dart';
 import 'utils.dart';
 
@@ -49,9 +50,47 @@ class PageContext {
   double userUnit;
 
   /// Anotações da página.
+  ///
+  /// Cada entrada contém a chave `'pdf'`, cujo valor pode ser uma `String`
+  /// (dicionário inline ou referência `n 0 R`) ou uma função
+  /// `String Function()` avaliada no momento da montagem do documento — útil
+  /// quando a anotação referencia números de objetos só conhecidos durante o
+  /// build (ex.: destinos de página, widgets de AcroForm).
   List<Map<String, dynamic>> annotations = [];
 
+  /// Último modo de renderização de texto (`Tr`) usado nesta página, ou -1.
+  int usedRenderingMode = -1;
+
   PageContext({required this.mediaBox, this.userUnit = 1.0});
+}
+
+/// Estado salvo de um destino de renderização (página do documento, form
+/// XObject ou tiling pattern). Usado por [PdfDocumentBuilder.beginRenderTarget]
+/// e [PdfDocumentBuilder.endRenderTarget].
+class PdfRenderTargetState {
+  final List<List<String>> _pages;
+  final List<PageContext?> _pagesContext;
+  final int _currentPage;
+  final List<String> _outputDestination;
+
+  PdfRenderTargetState._(
+    this._pages,
+    this._pagesContext,
+    this._currentPage,
+    this._outputDestination,
+  );
+}
+
+/// Objeto adicional emitido após as páginas (ver
+/// [PdfDocumentBuilder.newAdditionalObject]).
+class PdfAdditionalObject {
+  /// Número do objeto PDF reservado.
+  final int objId;
+
+  /// Conteúdo do objeto (sem `N 0 obj`/`endobj`).
+  String content = '';
+
+  PdfAdditionalObject({required this.objId});
 }
 
 /// Mecanismo de construção de documentos PDF.
@@ -63,10 +102,10 @@ class PdfDocumentBuilder {
   final List<dynamic> _offsets = []; // int ou Function
   final List<String> _content = [];
   int _contentLength = 0;
-  final List<_AdditionalObject> _additionalObjects = [];
+  final List<PdfAdditionalObject> _additionalObjects = [];
 
-  final List<List<String>> _pages = [[]]; // index 0 unused (1-based)
-  final List<PageContext?> _pagesContext = [null]; // index 0 unused
+  List<List<String>> _pages = [[]]; // index 0 unused (1-based)
+  List<PageContext?> _pagesContext = [null]; // index 0 unused
 
   int _currentPage = 0;
   bool _hasCustomDestination = false;
@@ -78,6 +117,31 @@ class PdfDocumentBuilder {
   final String Function(num) _hpf;
   final String _pdfVersion;
   final bool _compress;
+
+  /// Barramento de eventos opcional usado para notificar plugins durante a
+  /// montagem do documento (`buildDocument`, `putPage`, `postPutPages`,
+  /// `putAdditionalObjects`, `postPutAdditionalObjects`, `putCatalog`).
+  PubSub? events;
+
+  /// Quando `true`, acrescenta `Q` ao final do conteúdo de cada página
+  /// (equilibra o `q` emitido pelo modo de API avançado do jsPDF quando o
+  /// usuário não voltou ao modo compatível antes de gerar o documento).
+  bool balanceGraphicsStateOnPages = false;
+
+  PdfSecurity? _security;
+
+  /// Segurança ativa durante a montagem atual do documento (ou `null`).
+  PdfSecurity? get security => _security;
+
+  /// Retorna a função de criptografia para strings/streams do objeto
+  /// [objectId] (identidade quando o documento não é criptografado).
+  String Function(String) getEncryptor(int objectId) {
+    final PdfSecurity? security = _security;
+    if (security == null) {
+      return (String data) => data;
+    }
+    return security.encryptor(objectId, 0);
+  }
 
   PdfDocumentBuilder({
     String pdfVersion = '1.3',
@@ -113,21 +177,29 @@ class PdfDocumentBuilder {
   }
 
   /// Marca o início de um objeto reservado.
+  /// Último objeto aberto com `obj` (alvo padrão da criptografia de streams).
+  int _currentObjectId = 0;
+
+  /// Número do objeto atualmente sendo emitido.
+  int get currentObjectId => _currentObjectId;
+
   int newObjectDeferredBegin(int oid, {bool doOutput = false}) {
     while (_offsets.length <= oid) {
       _offsets.add(null);
     }
     _offsets[oid] = _contentLength;
     if (doOutput) {
+      _currentObjectId = oid;
       out('$oid 0 obj');
     }
     return oid;
   }
 
-  /// Cria um objeto adicional (após as páginas).
-  _AdditionalObject newAdditionalObject() {
-    final objId = newObjectDeferred();
-    final obj = _AdditionalObject(objId: objId);
+  /// Cria um objeto adicional (emitido após as páginas, em
+  /// [putAdditionalObjects]).
+  PdfAdditionalObject newAdditionalObject() {
+    final int objId = newObjectDeferred();
+    final PdfAdditionalObject obj = PdfAdditionalObject(objId: objId);
     _additionalObjects.add(obj);
     return obj;
   }
@@ -174,15 +246,79 @@ class PdfDocumentBuilder {
   List<List<String>> get pages => _pages;
   List<PageContext?> get pagesContext => _pagesContext;
 
-  /// Adiciona uma nova página ao documento.
+  /// Adiciona uma nova página ao final do documento e a torna ativa.
   void addPage(MediaBox mediaBox, {double userUnit = 1.0}) {
-    _currentPage++;
     _pages.add([]);
     _pagesContext.add(PageContext(mediaBox: mediaBox, userUnit: userUnit));
+    _currentPage = _pages.length - 1;
     setOutputDestination(_pages[_currentPage]);
   }
 
   int get numberOfPages => _pages.length - 1; // -1 porque index 0 não é usado
+
+  /// Torna a página [pageNumber] (1-based) ativa e direciona a saída para ela.
+  void setPage(int pageNumber) {
+    if (pageNumber > 0 && pageNumber <= numberOfPages) {
+      _currentPage = pageNumber;
+      setOutputDestination(_pages[_currentPage]);
+    }
+  }
+
+  /// Remove a página [pageNumber] (1-based).
+  void deletePage(int pageNumber) {
+    if (pageNumber > 0 && pageNumber <= numberOfPages) {
+      _pages.removeAt(pageNumber);
+      _pagesContext.removeAt(pageNumber);
+      if (_currentPage > numberOfPages) {
+        _currentPage = numberOfPages;
+      }
+      setPage(_currentPage);
+    }
+  }
+
+  /// Move a página [targetPage] para a posição [beforePage] (ambos 1-based)
+  /// e torna-a ativa, como `movePage` do jsPDF.
+  void movePage(int targetPage, int beforePage) {
+    if (targetPage < 1 ||
+        targetPage > numberOfPages ||
+        beforePage < 1 ||
+        beforePage > numberOfPages ||
+        targetPage == beforePage) {
+      return;
+    }
+    final List<String> page = _pages.removeAt(targetPage);
+    final PageContext? context = _pagesContext.removeAt(targetPage);
+    _pages.insert(beforePage, page);
+    _pagesContext.insert(beforePage, context);
+    setPage(beforePage);
+  }
+
+  /// Salva o destino de renderização atual e inicia um novo destino com uma
+  /// única página de tamanho [mediaBox] (form XObjects e tiling patterns).
+  PdfRenderTargetState beginRenderTarget(MediaBox mediaBox) {
+    final PdfRenderTargetState state = PdfRenderTargetState._(
+      _pages,
+      _pagesContext,
+      _currentPage,
+      _outputDestination,
+    );
+    _pages = <List<String>>[<String>[]];
+    _pagesContext = <PageContext?>[null];
+    _currentPage = 0;
+    addPage(mediaBox);
+    return state;
+  }
+
+  /// Finaliza o destino de renderização iniciado por [beginRenderTarget],
+  /// restaura [state] e retorna o conteúdo gravado no destino encerrado.
+  List<String> endRenderTarget(PdfRenderTargetState state) {
+    final List<String> recorded = _pages.length > 1 ? _pages[1] : <String>[];
+    _pages = state._pages;
+    _pagesContext = state._pagesContext;
+    _currentPage = state._currentPage;
+    _outputDestination = state._outputDestination;
+    return recorded;
+  }
 
   // --- Stream ---
 
@@ -196,7 +332,11 @@ class PdfDocumentBuilder {
     List<Map<String, String>>? additionalKeyValues,
     String Function(String)? encryptor,
   }) {
-    final effectiveEncryptor = encryptor ?? (String d) => d;
+    // Como no jsPDF, streams são criptografados com a chave do objeto que os
+    // contém quando o documento é protegido, mesmo que o chamador não passe
+    // um encryptor explícito (fontes, patterns, form XObjects de plugins).
+    final String Function(String) effectiveEncryptor =
+        encryptor ?? getEncryptor(objectId ?? _currentObjectId);
     // filters serão usados quando suporte a compressão for adicionado
     final keyValues = <Map<String, String>>[
       ...?additionalKeyValues,
@@ -309,18 +449,32 @@ class PdfDocumentBuilder {
     }
 
     if (ctx.annotations.isNotEmpty) {
-      final annotationObjects = ctx.annotations
-          .map((Map<String, dynamic> annotation) => annotation['pdf'] as String)
+      final String annotationObjects = ctx.annotations
+          .map((Map<String, dynamic> annotation) {
+            final Object? pdf = annotation['pdf'];
+            if (pdf is String Function()) {
+              return pdf();
+            }
+            return pdf?.toString() ?? '';
+          })
+          .where((String value) => value.isNotEmpty)
           .join(' ');
-      out('/Annots [$annotationObjects]');
+      if (annotationObjects.isNotEmpty) {
+        out('/Annots [$annotationObjects]');
+      }
     }
 
     out('/Contents ${ctx.contentsObjId} 0 R');
+    events?.publish('putPageDictionary', <dynamic>[pageNumber, ctx]);
     out('>>');
     out('endobj');
+    events?.publish('putPage', <dynamic>[pageNumber, ctx]);
 
     // Conteúdo da página
-    final pageContent = data.join('\n');
+    String pageContent = data.join('\n');
+    if (balanceGraphicsStateOnPages) {
+      pageContent += '\nQ';
+    }
 
     newObjectDeferredBegin(ctx.contentsObjId, doOutput: true);
     putStream(
@@ -357,17 +511,20 @@ class PdfDocumentBuilder {
     out('/Count $numberOfPages');
     out('>>');
     out('endobj');
+    events?.publish('postPutPages', <dynamic>[pageObjectNumbers]);
 
     return pageObjectNumbers;
   }
 
   /// Emite objetos adicionais.
   void putAdditionalObjects() {
+    events?.publish('putAdditionalObjects');
     for (final obj in _additionalObjects) {
       newObjectDeferredBegin(obj.objId, doOutput: true);
       out(obj.content);
       out('endobj');
     }
+    events?.publish('postPutAdditionalObjects');
   }
 
   /// Emite o cabeçalho PDF.
@@ -477,6 +634,7 @@ class PdfDocumentBuilder {
       out('/Metadata $metadataObjectNumber 0 R');
     }
 
+    events?.publish('putCatalog');
     out('>>');
     out('endobj');
   }
@@ -540,11 +698,14 @@ class PdfDocumentBuilder {
     String? languageCode,
     void Function()? putResourcesCallback,
     PdfSecurity? security,
+
     /// Optional XMP metadata content string (already built by [buildXmpContent]).
     String? xmpMetadataContent,
   }) {
     resetDocument();
+    _security = security;
     setOutputDestination(_content);
+    events?.publish('buildDocument');
 
     putHeader();
     putPages(security: security);
@@ -593,6 +754,7 @@ class PdfDocumentBuilder {
     if (_currentPage > 0 && _currentPage < _pages.length) {
       setOutputDestination(_pages[_currentPage]);
     }
+    _security = null;
 
     return _content.join('\n');
   }
@@ -600,11 +762,4 @@ class PdfDocumentBuilder {
   String _parseFloat(String value) {
     return double.parse(value).toString();
   }
-}
-
-class _AdditionalObject {
-  final int objId;
-  String content = '';
-
-  _AdditionalObject({required this.objId});
 }

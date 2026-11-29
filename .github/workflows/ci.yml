@@ -30,6 +30,9 @@ jobs:
       - name: Run tests
         run: dart test
 
+      - name: Run browser tests (Chrome / dart2js)
+        run: dart test -p chrome $(grep -L "dart:io" test/*.dart) test/browser
+
       - name: Compile VM smoke test
         run: dart compile exe tool/vm_compile.dart -o .dart_tool/vm_compile
 

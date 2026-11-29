@@ -4,6 +4,7 @@
 /// quando aberto em um visualizador PDF.
 ///
 /// Portado de modules/autoprint.js do jsPDF.
+library;
 
 import '../jspdf.dart';
 
@@ -33,11 +34,12 @@ extension JsPdfAutoPrint on JsPdf {
           internal.out('>>');
           internal.out('endobj');
           // Armazena para uso no catálogo
-          _autoPrintRef = refTag;
+          pluginData['autoPrintRef'] = refTag;
         });
         events.subscribe('putCatalog', (args) {
-          if (_autoPrintRef != null) {
-            internal.out('/OpenAction $_autoPrintRef 0 R');
+          final Object? ref = pluginData['autoPrintRef'];
+          if (ref != null) {
+            internal.out('/OpenAction $ref 0 R');
           }
         });
         break;
@@ -48,8 +50,15 @@ extension JsPdfAutoPrint on JsPdf {
   /// Adiciona JavaScript embutido no PDF.
   JsPdf addJS(String javascript) {
     final escaped = _escapeParens(javascript);
+    if (pluginData['addJSRegistered'] == true) {
+      pluginData['addJSText'] = escaped;
+      return this;
+    }
+    pluginData['addJSRegistered'] = true;
+    pluginData['addJSText'] = escaped;
 
     events.subscribe('postPutResources', (args) {
+      final Object? text = pluginData['addJSText'];
       final namesObj = internal.newObject();
       internal.out('<<');
       internal.out('/Names [(EmbeddedJS) ${namesObj + 1} 0 R]');
@@ -59,15 +68,16 @@ extension JsPdfAutoPrint on JsPdf {
       internal.newObject();
       internal.out('<<');
       internal.out('/S /JavaScript');
-      internal.out('/JS ($escaped)');
+      internal.out('/JS ($text)');
       internal.out('>>');
       internal.out('endobj');
-      _jsNamesObj = namesObj;
+      pluginData['jsNamesObj'] = namesObj;
     });
 
     events.subscribe('putCatalog', (args) {
-      if (_jsNamesObj != null) {
-        internal.out('/Names <</JavaScript $_jsNamesObj 0 R>>');
+      final Object? namesObj = pluginData['jsNamesObj'];
+      if (namesObj != null) {
+        internal.out('/Names <</JavaScript $namesObj 0 R>>');
       }
     });
 
@@ -96,7 +106,3 @@ extension JsPdfAutoPrint on JsPdf {
     return sb.toString();
   }
 }
-
-// Estado global para autoprint (seria integrado ao JsPdf em prod)
-int? _autoPrintRef;
-int? _jsNamesObj;

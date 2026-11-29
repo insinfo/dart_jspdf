@@ -20,7 +20,12 @@ String decodeColorString(String color) {
       (colorEncoded[1] == 'g' || colorEncoded[1] == 'G')) {
     // Grayscale → RGB
     final floatVal = double.parse(colorEncoded[0]);
-    components = [floatVal.toString(), floatVal.toString(), floatVal.toString(), 'r'];
+    components = [
+      floatVal.toString(),
+      floatVal.toString(),
+      floatVal.toString(),
+      'r'
+    ];
   } else if (colorEncoded.length == 5 &&
       (colorEncoded[4] == 'k' || colorEncoded[4] == 'K')) {
     // CMYK → RGB
@@ -38,11 +43,10 @@ String decodeColorString(String color) {
 
   var colorAsRGB = '#';
   for (var i = 0; i < 3; i++) {
-    colorAsRGB +=
-        (double.parse(components[i]) * 255)
-            .floor()
-            .toRadixString(16)
-            .padLeft(2, '0');
+    colorAsRGB += (double.parse(components[i]) * 255)
+        .floor()
+        .toRadixString(16)
+        .padLeft(2, '0');
   }
   return colorAsRGB;
 }

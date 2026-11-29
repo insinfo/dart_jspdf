@@ -158,7 +158,7 @@ void main() {
   // ==========================================================================
 
   group('RGBA Support', () {
-    Uint8List _makeRgba(List<int> r, List<int> g, List<int> b, List<int> a) {
+    Uint8List makeRgba(List<int> r, List<int> g, List<int> b, List<int> a) {
       final pixels = Uint8List(r.length * 4);
       for (int i = 0; i < r.length; i++) {
         pixels[i * 4] = r[i];
@@ -170,7 +170,7 @@ void main() {
     }
 
     test('processRGBA separates RGB channels', () {
-      final pixels = _makeRgba([255, 0], [0, 255], [0, 0], [255, 255]);
+      final pixels = makeRgba([255, 0], [0, 255], [0, 0], [255, 255]);
       final imgData = RgbaImageData(data: pixels, width: 2, height: 1);
       final image = processRGBA(imgData, 1);
       expect(image.width, equals(2));
@@ -182,7 +182,7 @@ void main() {
     });
 
     test('processRGBA creates sMask when alpha < 255', () {
-      final pixels = _makeRgba([255], [0], [0], [128]);
+      final pixels = makeRgba([255], [0], [0], [128]);
       final imgData = RgbaImageData(data: pixels, width: 1, height: 1);
       final image = processRGBA(imgData, 1);
       expect(image.sMask, isNotNull);
@@ -191,7 +191,7 @@ void main() {
     });
 
     test('processRGBA omits sMask when all pixels opaque', () {
-      final pixels = _makeRgba([255, 100], [100, 200], [0, 50], [255, 255]);
+      final pixels = makeRgba([255, 100], [100, 200], [0, 50], [255, 255]);
       final imgData = RgbaImageData(data: pixels, width: 2, height: 1);
       final image = processRGBA(imgData, 1);
       expect(image.sMask, isNull);
@@ -218,7 +218,7 @@ void main() {
   // ==========================================================================
 
   group('BMP Support', () {
-    Uint8List _makeBmp24(int width, int height, List<List<int>> rows) {
+    Uint8List makeBmp24(int width, int height, List<List<int>> rows) {
       // Build a minimal 24-bit BMP
       final int rowStride = (width * 3 + 3) & ~3;
       final int pixelDataSize = rowStride * height;
@@ -283,7 +283,7 @@ void main() {
     }
 
     test('BmpDecoder decodes 24-bit BMP', () {
-      final bmpBytes = _makeBmp24(2, 1, [
+      final bmpBytes = makeBmp24(2, 1, [
         [0xFF0000, 0x00FF00],
       ]);
       final decoder = BmpDecoder(bmpBytes);
@@ -294,7 +294,7 @@ void main() {
     });
 
     test('processBMP returns PdfImage with correct dimensions', () {
-      final bmpBytes = _makeBmp24(2, 2, [
+      final bmpBytes = makeBmp24(2, 2, [
         [0xFF0000, 0x00FF00],
         [0x0000FF, 0xFFFFFF],
       ]);
@@ -310,7 +310,7 @@ void main() {
     });
 
     test('addImage detects and decodes BMP format', () {
-      final bmpBytes = _makeBmp24(1, 1, [
+      final bmpBytes = makeBmp24(1, 1, [
         [0xFF0000],
       ]);
       final pdf = JsPdf();

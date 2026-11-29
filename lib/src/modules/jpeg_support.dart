@@ -10,7 +10,14 @@ import 'addimage.dart';
 
 /// Marcadores SOF (Start of Frame) JPEG válidos.
 const List<int> _sofMarkers = [
-  0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7,
+  0xC0,
+  0xC1,
+  0xC2,
+  0xC3,
+  0xC4,
+  0xC5,
+  0xC6,
+  0xC7,
 ];
 
 /// Informações de um JPEG processado para inserção no PDF.
@@ -51,10 +58,10 @@ JpegInfo? getJpegInfoFromBinary(String binaryData) {
     if (i + 9 >= len) break;
 
     if (_sofMarkers.contains(binaryData.codeUnitAt(i + 1))) {
-      final height = binaryData.codeUnitAt(i + 5) * 256 +
-          binaryData.codeUnitAt(i + 6);
-      final width = binaryData.codeUnitAt(i + 7) * 256 +
-          binaryData.codeUnitAt(i + 8);
+      final height =
+          binaryData.codeUnitAt(i + 5) * 256 + binaryData.codeUnitAt(i + 6);
+      final width =
+          binaryData.codeUnitAt(i + 7) * 256 + binaryData.codeUnitAt(i + 8);
       final numComponents = binaryData.codeUnitAt(i + 9);
 
       String colorSpace;
@@ -79,8 +86,8 @@ JpegInfo? getJpegInfoFromBinary(String binaryData) {
       );
     } else {
       if (i + 3 >= len) break;
-      blockLength = binaryData.codeUnitAt(i + 2) * 256 +
-          binaryData.codeUnitAt(i + 3);
+      blockLength =
+          binaryData.codeUnitAt(i + 2) * 256 + binaryData.codeUnitAt(i + 3);
     }
   }
 

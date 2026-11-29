@@ -1,0 +1,69 @@
+# Changelog
+
+## 2.0.0
+
+Complete rewrite: `jspdf` is now a pure Dart port of
+[jsPDF](https://github.com/parallax/jsPDF) instead of a JavaScript wrapper.
+It runs on the Web (dart2js) and on the Dart VM and has no runtime
+dependencies.
+
+### Breaking changes (migrating from 1.0.0)
+Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
+2.0.0 does not need any `<script>` tag and its API is idiomatic Dart:
+
+| 1.0.0 (wrapper) | 2.0.0 |
+|---|---|
+| `JsPDF('l', 'pt', [w, h])` | `JsPdf(JsPdfOptions(orientation: 'l', unit: 'pt', format: [w, h]))` |
+| `await jsPdfAddFont(url, 'Roboto', 'normal', ...)` | `pdf.addFileToVFS('roboto.ttf', base64)` + `pdf.addFont('roboto.ttf', 'Roboto')` |
+| `doc.setFont('Roboto', 'normal')` | `pdf.setFont('Roboto', fontStyle: 'normal')` |
+| `await doc.addSvgVector(element, {...})` | `await pdf.svg(element, Svg2pdfOptions(...))` |
+| `doc.output('datauristring')` | unchanged |
+
+### Core
+- `JsPdf` with the jsPDF public API: text (alignment, `maxWidth`, angle,
+  rendering modes, R2L), lines, rectangles, rounded rectangles, ellipses,
+  path construction (`lines`, `moveTo`, `curveTo`, `clip`, `fill*`), pages
+  (`addPage`, `insertPage`, `movePage`, `deletePage`, `setPage`), graphics
+  states, form XObjects, shading and tiling patterns, advanced API mode.
+- Output as binary string, `ArrayBuffer`, data URL, Blob / Blob URL and
+  `save()` on the Web.
+- Standard 14 fonts with metrics and kerning; TrueType embedding with
+  subsetting (Identity-H) through the virtual file system (`addFileToVFS`,
+  `addFont`).
+- Flate compression with a built-in DEFLATE encoder (also on the Web).
+- PDF Standard Security encryption (RC4) with permissions.
+
+### Modules
+- Images: PNG, JPEG, GIF, WebP (lossy, lossless, alpha), BMP and raw RGBA,
+  with transparency as soft masks. Built-in JPEG encoder and a JPEG decoder
+  (baseline, progressive, arithmetic, CMYK/YCCK; bit-exact with libjpeg)
+  used where pixels are needed (SVG filters).
+- `Context2D` (Canvas 2D API): paths, transforms, clipping, text with
+  baseline/alignment, linear and radial gradients (transparent stops
+  interpolated like the canvas, in premultiplied alpha), image patterns, blend
+  modes, Porter-Duff `globalCompositeOperation` operators (`source-in`,
+  `destination-out`, `xor`, `copy`, ...) emulated in vector form with
+  transparency groups and soft masks (`lighter` approximated with screen),
+  automatic paging.
+- SVG rendered as vector graphics: port of svg2pdf.js 2.2.3
+  (`svg2pdf`, `pdf.svg`, `pdf.svgSync`), also used by `addSvgAsImage`/`addSvg`;
+  adds SVG masks (PDF soft masks), group opacity via transparency groups and
+  SVG filters: the built-in `RasterSvgFilterRenderer` evaluates the filter
+  graph (blur, offset, drop shadow, flood, merge, blend, composite, color
+  matrix, component transfer, morphology, image, tile, turbulence,
+  displacement map, convolve matrix, diffuse/specular lighting) on a raster
+  and embeds the result as an image with soft mask; drop shadows keep the
+  element itself as vector content. Options `renderFilters`,
+  `filterResolution`, `maxFilterPixels`, `filterRenderer`. SVG text also
+  supports per-character `x`/`y`/`dx`/`dy` lists, `rotate`, `<textPath>`
+  (`startOffset`, `side`, `path`, text-anchor along the path),
+  `letter-spacing`/`word-spacing`, `lengthAdjust="spacingAndGlyphs"`, and
+  gradient/pattern fills and strokes; gradient stop opacities are exact
+  (luminosity soft mask) on shapes and text.
+- HTML rendering: html2canvas port on the Web, textual renderer on the VM.
+- AcroForms: text, password, check box, radio button, combo box, list box
+  and push button fields with appearance streams.
+- Arabic shaping and the Unicode BiDi algorithm (enabled by default).
+- Annotations and links, outlines (bookmarks), viewer preferences, total
+  pages placeholder, tables (`cell`, `table`), auto print, embedded
+  JavaScript, XMP metadata, document language, file loading.

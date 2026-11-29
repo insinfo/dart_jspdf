@@ -4,6 +4,7 @@
 /// fonte padrão, usando o formato comprimido do jsPDF original.
 ///
 /// Portado de modules/standard_fonts_metrics.js do jsPDF.
+library;
 
 // Mapeamento para descompressão do formato customizado base16
 const _decoded = '0123456789abcdef';
@@ -99,7 +100,8 @@ String compress(Map<dynamic, dynamic> data) {
     if (key is int) {
       keystring = key.toRadixString(16);
       keystring = keystring.substring(0, keystring.length - 1) +
-          (_mappingCompress[keystring[keystring.length - 1]] ?? keystring[keystring.length - 1]);
+          (_mappingCompress[keystring[keystring.length - 1]] ??
+              keystring[keystring.length - 1]);
     } else {
       keystring = "'$key'";
     }
@@ -117,11 +119,13 @@ String compress(Map<dynamic, dynamic> data) {
       }
       valuestring = numberprefix +
           hexStr.substring(0, hexStr.length - 1) +
-          (_mappingCompress[hexStr[hexStr.length - 1]] ?? hexStr[hexStr.length - 1]);
+          (_mappingCompress[hexStr[hexStr.length - 1]] ??
+              hexStr[hexStr.length - 1]);
     } else if (value is Map) {
       valuestring = compress(value);
     } else {
-      throw ArgumentError("Don't know what to do with value type ${value.runtimeType}.");
+      throw ArgumentError(
+          "Don't know what to do with value type ${value.runtimeType}.");
     }
 
     vals.add('$keystring$valuestring');
@@ -140,7 +144,8 @@ final Map<dynamic, dynamic> encodingBlock = uncompress(
 final Map<String, Map<dynamic, dynamic>> fontMetrics = {
   'Courier': uncompress("{'widths'{k3w'fof'6o}'kerning'{'fof'-6o}}"),
   'Courier-Bold': uncompress("{'widths'{k3w'fof'6o}'kerning'{'fof'-6o}}"),
-  'Courier-BoldOblique': uncompress("{'widths'{k3w'fof'6o}'kerning'{'fof'-6o}}"),
+  'Courier-BoldOblique':
+      uncompress("{'widths'{k3w'fof'6o}'kerning'{'fof'-6o}}"),
   'Courier-Oblique': uncompress("{'widths'{k3w'fof'6o}'kerning'{'fof'-6o}}"),
   'Helvetica': uncompress(
     "{'widths'{k3p2q4mcx1w201n3r201o6o201s1q201t1q201u1q201w2l201x2l201y2l2k1w2l1w202m2n2n3r2o3r2p5t202q6o2r1n2s2l2t2l2u2r2v3u2w1w2x2l2y1w2z1w3k3r3l3r3m3r3n3r3o3r3p3r3q3r3r3r3s3r203t2l203u2l3v1w3w3u3x3u3y3u3z3r4k6p4l4m4m4m4n4s4o4s4p4m4q3x4r4y4s4s4t1w4u3m4v4m4w3r4x5n4y4s4z4y5k4m5l4y5m4s5n4m5o3x5p4s5q4m5r5y5s4m5t4m5u3x5v1w5w1w5x1w5y2z5z3r6k2l6l3r6m3r6n3m6o3r6p3r6q1w6r3r6s3r6t1q6u1q6v3m6w1q6x5n6y3r6z3r7k3r7l3r7m2l7n3m7o1w7p3r7q3m7r4s7s3m7t3m7u3m7v2l7w1u7x2l7y3u202l3rcl4mal2lam3ran3rao3rap3rar3ras2lat4tau2pav3raw3uay4taz2lbk2sbl3u'fof'6obo2lbp3rbr1wbs2lbu2obv3rbz3xck4m202k3rcm4mcn4mco4mcp4mcq6ocr4scs4mct4mcu4mcv4mcw1w2m2ncy1wcz1wdl4sdm4ydn4ydo4ydp4ydq4yds4ydt4sdu4sdv4sdw4sdz3xek3rel3rem3ren3reo3rep3req5ter3mes3ret3reu3rev3rew1wex1wey1wez1wfl3rfm3rfn3rfo3rfp3rfq3rfr3ufs3xft3rfu3rfv3rfw3rfz3m203k6o212m6o2dw2l2cq2l3t3r3u1w17s4m19m3r}'kerning'{5q{4wv}cl{4qs5kw5ow5qs17sv5tv}201t{2wu4w1k2yu}201x{2wu4wy2yu}17s{2ktclucmucnu4otcpu4lu4wycoucku}2w{7qs4qz5k1m17sy5ow5qx5rsfsu5ty7tufzu}2x{17sy5ty5oy5qs}2y{7qs4qz5k1m17sy5ow5qx5rsfsu5ty7tufzu}'fof'-6o7p{17sv5tv5ow}ck{4qs5kw5ow5qs17sv5tv}4l{4qs5kw5ow5qs17sv5tv}cm{4qs5kw5ow5qs17sv5tv}cn{4qs5kw5ow5qs17sv5tv}co{4qs5kw5ow5qs17sv5tv}cp{4qs5kw5ow5qs17sv5tv}6l{17sy5ty5ow}do{17st5tt}4z{17st5tt}7s{fst}dm{17st5tt}dn{17st5tt}5o{ckwclwcmwcnwcowcpw4lw4wv}dp{17st5tt}dq{17st5tt}7t{5ow}ds{17st5tt}5t{2ktclucmucnu4otcpu4lu4wycoucku}fu{17sv5tv5ow}6p{17sy5ty5ow5qs}ek{17sy5ty5ow}el{17sy5ty5ow}em{17sy5ty5ow}en{5ty}eo{17sy5ty5ow}ep{17sy5ty5ow}es{17sy5ty5qs}et{17sy5ty5ow5qs}eu{17sy5ty5ow5qs}ev{17sy5ty5ow5qs}6z{17sy5ty5ow5qs}fm{17sy5ty5ow5qs}fn{17sy5ty5ow5qs}fo{17sy5ty5ow5qs}fp{17sy5ty5qs}fq{17sy5ty5ow5qs}7r{5ow}fs{17sy5ty5ow5qs}ft{17sv5tv5ow}7m{5ow}fv{17sv5tv5ow}fw{17sv5tv5ow}}}",
@@ -201,7 +206,8 @@ int getCharWidthForFont(int charCode, String fontName) {
   // A chave 0 contém a largura padrão
   final defaultWidth = widths[0] ?? 600;
 
-  return (widths[charCode] as int?) ?? (defaultWidth is int ? defaultWidth : 600);
+  return (widths[charCode] as int?) ??
+      (defaultWidth is int ? defaultWidth : 600);
 }
 
 /// Calcula a largura de uma string em milésimos da altura da fonte.

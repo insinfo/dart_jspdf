@@ -3,6 +3,7 @@
 /// Conforme PDF Reference 1.3 - Chapter 3.2.4 Name Object.
 ///
 /// Portado de libs/pdfname.js do jsPDF.
+library;
 
 /// Converte uma string para um PDF Name Object válido.
 ///

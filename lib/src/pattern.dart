@@ -41,10 +41,9 @@ class ShadingPattern extends PdfPattern {
     required String gradientType,
     required this.coords,
     required this.colors,
-    GState? gState,
-    PdfMatrix? matrix,
-  }) : type = gradientType == 'axial' ? 2 : 3,
-       super(gState: gState, matrix: matrix);
+    super.gState,
+    super.matrix,
+  }) : type = gradientType == 'axial' ? 2 : 3;
 }
 
 /// Padrão de tiling (repetição) PDF.
@@ -70,7 +69,40 @@ class TilingPattern extends PdfPattern {
     required this.boundingBox,
     required this.xStep,
     required this.yStep,
-    GState? gState,
-    PdfMatrix? matrix,
-  }) : super(gState: gState, matrix: matrix);
+    super.gState,
+    super.matrix,
+  });
+}
+
+/// Referência a um padrão registrado, usada por `fill()`, `fillEvenOdd()`,
+/// `fillStroke()` e `fillStrokeEvenOdd()` do `JsPdf`.
+///
+/// Equivale ao objeto `{ key, matrix, boundingBox, xStep, yStep }` aceito por
+/// `fill(pattern)` no jsPDF.
+class PatternData {
+  /// Chave usada ao registrar o padrão (`addShadingPattern`/`endTilingPattern`).
+  final String key;
+
+  /// Matriz aplicada ao padrão no momento do uso.
+  ///
+  /// Obrigatória para padrões de sombreamento; opcional para tiling
+  /// (quando informada, uma cópia do padrão é criada com a nova matriz).
+  final PdfMatrix? matrix;
+
+  /// Caixa delimitadora opcional (apenas tiling patterns).
+  final List<double>? boundingBox;
+
+  /// Espaçamento horizontal opcional (apenas tiling patterns).
+  final double? xStep;
+
+  /// Espaçamento vertical opcional (apenas tiling patterns).
+  final double? yStep;
+
+  const PatternData({
+    required this.key,
+    this.matrix,
+    this.boundingBox,
+    this.xStep,
+    this.yStep,
+  });
 }

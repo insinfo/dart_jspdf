@@ -3,6 +3,7 @@
 /// Cada fonte é definida como [postScriptName, familyName, style, encoding].
 /// Essas fontes estão disponíveis em qualquer leitor PDF sem necessidade
 /// de embutir os dados da fonte.
+library;
 
 /// Informações de uma fonte padrão PDF.
 class StandardFont {
@@ -115,8 +116,7 @@ String combineFontStyleAndFontWeight(String fontStyle, dynamic fontWeight) {
         fontStyle == 'normal') {
       fontStyle = 'bold';
     } else {
-      fontStyle =
-          '${fontWeight == 700 ? "bold" : fontWeight}$fontStyle';
+      fontStyle = '${fontWeight == 700 ? "bold" : fontWeight}$fontStyle';
     }
   }
 
