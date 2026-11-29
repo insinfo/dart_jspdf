@@ -207,6 +207,7 @@ void main() {
         ..comment('hello');
       expect(pdf.precision, 4);
       expect(pdf.getR2L(), isTrue);
+      // jsPDF `comment` writes `#text` (jspdf.unit.spec.js).
       expect(pageContent(pdf), contains('%hello'));
     });
   });
@@ -598,10 +599,9 @@ void main() {
       pdf.link(10, 10, 20, 20, const LinkOptions(pageNumber: 2, top: 10));
       final String out = pdf.output() as String;
       final int page2 = pdf.getPageInfo(2).objId;
-      expect(
-          out,
-          contains(
-              '/Rect [10. 90. 30. 70.] /Border [0 0 0] /Dest [$page2 0 R /XYZ 0. 90. 0.]'));
+      expect(out, contains(
+          // annotations.js: left/zoom are raw JS numbers.
+          '/Rect [10. 90. 30. 70.] /Border [0 0 0] /Dest [$page2 0 R /XYZ 0 90. 0]'));
       expect(page2, isNot(2));
     });
 
@@ -653,7 +653,7 @@ void main() {
       ));
       final String out = pdf.output() as String;
       final RegExpMatch? annots = RegExp(
-              r'/Annots \[(\d+) 0 R (\d+) 0 R <</Type /Annot /Subtype /FreeText')
+              r'/Annots \[\n(\d+) 0 R (\d+) 0 R\n<</Type /Annot /Subtype /FreeText')
           .firstMatch(out);
       expect(annots, isNotNull);
       final String textId = annots!.group(1)!;
@@ -686,7 +686,8 @@ void main() {
       final RegExpMatch? ref = RegExp(r'/Outlines (\d+) 0 R').firstMatch(out);
       expect(ref, isNotNull);
       expect(out, contains('${ref!.group(1)} 0 obj\n<<\n/Type /Outlines'));
-      expect(out, contains('/PageMode /UseOutlines'));
+      // jsPDF does not add /PageMode /UseOutlines for outlines.
+      expect(out, isNot(contains('/PageMode /UseOutlines')));
       expect(
           RegExp('/Dest \\[${pdf.getPageInfo(2).objId} 0 R /XYZ 0 841\\.8\\d* 0\\]')
               .hasMatch(out),

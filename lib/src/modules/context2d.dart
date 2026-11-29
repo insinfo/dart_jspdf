@@ -18,9 +18,13 @@
 /// - arcos/elipses convertidos para béziers antes da transformação (exatos
 ///   sob qualquer matriz afim), `arcTo`, `ellipse`, `isPointInPath`.
 ///
-/// Cada operação de desenho é emitida em um bloco `q ... Q` autocontido
-/// (clip, ExtGState, estilos, path e operador de pintura), de modo que o
-/// estado do Context2D nunca vaza para o restante do conteúdo da página.
+/// Operações que usam apenas recursos do jsPDF são emitidas exatamente como
+/// no jsPDF (byte a byte; ver `context2d_jspdf.dart`): os setters de estilo
+/// escrevem seus operadores imediatamente, `save()`/`restore()` escrevem
+/// `q`/`Q` e `clip()` escreve `W n`. As extensões acima (paints com
+/// gradiente/pattern, alpha, sombras, composite operations) são emitidas em
+/// blocos `q ... Q` autocontidos (clip, ExtGState, estilos, path e operador
+/// de pintura).
 library;
 
 import 'dart:convert';
@@ -39,6 +43,7 @@ import '../matrix.dart';
 import '../pdf_document.dart';
 import '../platform/browser_platform.dart' as browser;
 import '../rgb_color.dart';
+import '../utils.dart' show f2;
 import 'addimage.dart';
 import 'bmp_support.dart';
 import 'jpeg_support.dart';
@@ -48,6 +53,7 @@ import 'split_text_to_size.dart';
 
 part 'context2d_compositing.dart';
 part 'context2d_gradients.dart';
+part 'context2d_jspdf.dart';
 part 'context2d_path.dart';
 
 // ============================================================================
@@ -472,6 +478,9 @@ class Context2D {
   /// Generation counter of the document build (for per-build caches).
   int _buildGeneration = 0;
 
+  /// Last line dash written by the jsPDF pipeline (`prevLineDash`).
+  String? _jsPrevLineDash;
+
   /// Creates a context bound to [pdf] (normally a `JsPdf`).
   Context2D(this.pdf) : _ctx = ContextLayer();
 
@@ -521,6 +530,7 @@ class Context2D {
       _ctx.fillStyle = getRGBA(value).style;
       _ctx.isFillTransparent = false;
       _ctx.fillOpacity = 1;
+      _jsEmitFillStyle();
       return;
     }
     final RGBAColor rgba = getRGBA(value.toString());
@@ -528,6 +538,7 @@ class Context2D {
     _ctx.fillStyle = rgba.style;
     _ctx.isFillTransparent = rgba.a == 0;
     _ctx.fillOpacity = rgba.a;
+    _jsEmitFillStyle();
   }
 
   /// Gradient/pattern used for fills, or the color string when solid.
@@ -542,6 +553,7 @@ class Context2D {
       _ctx.strokeStyle = getRGBA(value).style;
       _ctx.isStrokeTransparent = false;
       _ctx.strokeOpacity = 1;
+      _jsEmitStrokeStyle();
       return;
     }
     final RGBAColor rgba = getRGBA(value.toString());
@@ -549,6 +561,7 @@ class Context2D {
     _ctx.strokeStyle = rgba.style;
     _ctx.isStrokeTransparent = rgba.a == 0;
     _ctx.strokeOpacity = rgba.a;
+    _jsEmitStrokeStyle();
   }
 
   /// Gradient/pattern used for strokes, or the color string when solid.
@@ -559,13 +572,17 @@ class Context2D {
   set lineCap(String value) {
     if (<String>['butt', 'round', 'square'].contains(value)) {
       _ctx.lineCap = value;
+      _jsEmitLineCap();
     }
   }
 
   /// Line width in user units.
   double get lineWidth => _ctx.lineWidth;
   set lineWidth(double value) {
-    if (!value.isNaN) _ctx.lineWidth = value;
+    if (!value.isNaN) {
+      _ctx.lineWidth = value;
+      _jsEmitLineWidth();
+    }
   }
 
   /// Line join: `bevel`, `round` or `miter`.
@@ -573,13 +590,17 @@ class Context2D {
   set lineJoin(String value) {
     if (<String>['bevel', 'round', 'miter'].contains(value)) {
       _ctx.lineJoin = value;
+      _jsEmitLineJoin();
     }
   }
 
   /// Miter limit.
   double get miterLimit => _ctx.miterLimit;
   set miterLimit(double value) {
-    if (!value.isNaN) _ctx.miterLimit = value;
+    if (!value.isNaN) {
+      _ctx.miterLimit = value;
+      _jsEmitMiterLimit();
+    }
   }
 
   /// Text baseline: `alphabetic`, `top`, `hanging`, `middle`,
@@ -620,6 +641,9 @@ class Context2D {
     _ctx.fontStyle = parsed.style;
     _ctx.fontWeight = parsed.weight;
     _ctx.lineHeight = parsed.lineHeight;
+    // jsPDF: the font size is `floor(size × scaleFactor)` (px, pt, ... are
+    // not converted) and the document font is set immediately.
+    _jsApplyFont(value);
   }
 
   /// Line height factor used when text wraps (`maxWidth`); parsed from the
@@ -658,12 +682,18 @@ class Context2D {
   /// Line dash offset in user units.
   double get lineDashOffset => _ctx.lineDashOffset;
   set lineDashOffset(double value) {
-    if (value.isFinite) _ctx.lineDashOffset = value;
+    if (value.isFinite) {
+      _ctx.lineDashOffset = value;
+      _jsEmitLineDash();
+    }
   }
 
   /// Raw line dash pattern (not HTML API).
   List<double> get lineDash => _ctx.lineDash;
-  set lineDash(List<double> value) => _ctx.lineDash = value;
+  set lineDash(List<double> value) {
+    _ctx.lineDash = value;
+    _jsEmitLineDash();
+  }
 
   /// When true (default, like jsPDF), `clearRect` does nothing; otherwise it
   /// paints the rectangle white.
@@ -780,7 +810,6 @@ class Context2D {
 
   /// Closes the current subpath.
   void closePath() {
-    if (!_hasCurrentPoint) return;
     final PdfPoint start = _subpathStart() ?? PdfPoint(0, 0);
     path.add(<String, dynamic>{'type': 'close'});
     _ctx.lastPoint = PdfPoint(start.x, start.y);
@@ -824,8 +853,37 @@ class Context2D {
     if (radius < 0) {
       throw RangeError.value(radius, 'radius', 'The radius must be positive');
     }
-    _addEllipse(
-        x, y, radius, radius, 0, startAngle, endAngle, counterclockwise);
+    final PdfMatrix t = _ctx.transform;
+    if (!_JsPdfPipeline._jsIsTranslateScale(t)) {
+      // Dart extension: under rotations, skews and non-uniform scales the
+      // arc is converted to beziers in user space (jsPDF only transforms
+      // the center and the radius, which distorts the arc).
+      _addEllipse(
+          x, y, radius, radius, 0, startAngle, endAngle, counterclockwise);
+      return;
+    }
+    // jsPDF: an `arc` element with the transformed center and radius.
+    if (!t.isIdentity) {
+      final PdfPoint center = t.applyToPoint(PdfPoint(x, y));
+      x = center.x;
+      y = center.y;
+      final PdfPoint radPt = t.applyToPoint(PdfPoint(0, radius));
+      final PdfPoint radPt0 = t.applyToPoint(PdfPoint(0, 0));
+      radius = sqrt(pow(radPt.x - radPt0.x, 2) + pow(radPt.y - radPt0.y, 2));
+    }
+    if ((endAngle - startAngle).abs() >= 2 * pi) {
+      startAngle = 0;
+      endAngle = 2 * pi;
+    }
+    path.add(<String, dynamic>{
+      'type': 'arc',
+      'x': x,
+      'y': y,
+      'radius': radius,
+      'startAngle': startAngle,
+      'endAngle': endAngle,
+      'counterclockwise': counterclockwise,
+    });
   }
 
   /// Adds an elliptical arc.
@@ -892,15 +950,20 @@ class Context2D {
     _addEllipse(cx, cy, radius, radius, 0, start, end, ccw);
   }
 
-  /// Adds a closed rectangle subpath (and a new subpath at (x, y)).
+  /// Adds a rectangle subpath.
+  ///
+  /// As in jsPDF, the outline is drawn back to the start and along the
+  /// first edge again (so the first corner gets a proper join) instead of
+  /// being closed with `h`.
   void rect(double x, double y, double w, double h) {
     _checkFinite('rect', <double>[x, y, w, h]);
     moveTo(x, y);
     lineTo(x + w, y);
     lineTo(x + w, y + h);
     lineTo(x, y + h);
-    closePath();
-    moveTo(x, y);
+    lineTo(x, y);
+    lineTo(x + w, y);
+    lineTo(x, y);
   }
 
   // ---- Drawing operations ----
@@ -913,27 +976,38 @@ class Context2D {
 
   /// Fills the current path (`'nonzero'` or `'evenodd'`).
   void fill([String fillRule = 'nonzero']) {
+    if (!_jsNeedsExtension(stroke: false)) {
+      _jsPathPreProcess('fill', false, fillRule: fillRule);
+      return;
+    }
     if (_isFillTransparent) return;
     _paintPath(path, stroke: false, fillRule: fillRule);
   }
 
   /// Strokes the current path.
   void stroke() {
+    if (!_jsNeedsExtension(stroke: true)) {
+      _jsPathPreProcess('stroke', false);
+      return;
+    }
     if (_isStrokeTransparent) return;
     _paintPath(path, stroke: true);
   }
 
   /// Intersects the clipping region with the current path.
   ///
-  /// The region is stored in the drawing state (restored by [restore]) and
-  /// re-applied to every following drawing operation on every page.
+  /// As in jsPDF the clipping path is written immediately (`W n`) and stays
+  /// active until [restore]. The region is also stored in the drawing state
+  /// and re-applied by the self-contained blocks of the Dart extensions.
   void clip([String fillRule = 'nonzero']) {
     final List<Map<String, dynamic>> copy = _copyPath(path);
+    final String rule = fillRule == 'evenodd' ? 'evenodd' : 'nonzero';
     _ctx.clipPath = copy;
     _ctx.clipRegions = <Context2DClipRegion>[
       ..._ctx.clipRegions,
-      Context2DClipRegion(copy, fillRule == 'evenodd' ? 'evenodd' : 'nonzero'),
+      Context2DClipRegion(copy, rule),
     ];
+    if (_jsDoc != null) _jsPathPreProcess(null, true, fillRule: rule);
   }
 
   /// Whether the device point (x, y) is inside the current path.
@@ -966,6 +1040,10 @@ class Context2D {
   void fillRect(double x, double y, double w, double h) {
     _checkFinite('fillRect', <double>[x, y, w, h]);
     if (_isFillTransparent) return;
+    if (!_jsNeedsExtension(stroke: false)) {
+      _jsRectOperation(x, y, w, h, stroke: false);
+      return;
+    }
     _paintPath(_temporaryRectPath(x, y, w, h), stroke: false);
   }
 
@@ -973,7 +1051,41 @@ class Context2D {
   void strokeRect(double x, double y, double w, double h) {
     _checkFinite('strokeRect', <double>[x, y, w, h]);
     if (_isStrokeTransparent) return;
+    if (!_jsNeedsExtension(stroke: true)) {
+      _jsRectOperation(x, y, w, h, stroke: true);
+      return;
+    }
     _paintPath(_temporaryRectPath(x, y, w, h), stroke: true);
+  }
+
+  /// jsPDF `fillRect`/`strokeRect`: `beginPath(); rect(); fill()/stroke()`
+  /// (fills use butt caps and miter joins).
+  ///
+  /// Unlike jsPDF (which replaces the current path with the rectangle) the
+  /// current path is preserved, as in the HTML canvas.
+  void _jsRectOperation(double x, double y, double w, double h,
+      {required bool stroke}) {
+    String? oldCap;
+    String? oldJoin;
+    if (!stroke) {
+      if (lineCap != 'butt') {
+        oldCap = lineCap;
+        lineCap = 'butt';
+      }
+      if (lineJoin != 'miter') {
+        oldJoin = lineJoin;
+        lineJoin = 'miter';
+      }
+    }
+    final List<Map<String, dynamic>> savedPath = path;
+    final PdfPoint savedLastPoint = _ctx.lastPoint;
+    beginPath();
+    rect(x, y, w, h);
+    _jsPathPreProcess(stroke ? 'stroke' : 'fill', false);
+    path = savedPath;
+    _ctx.lastPoint = savedLastPoint;
+    if (oldCap != null) lineCap = oldCap;
+    if (oldJoin != null) lineJoin = oldJoin;
   }
 
   /// Clears a rectangle.
@@ -986,6 +1098,23 @@ class Context2D {
   void clearRect(double x, double y, double w, double h) {
     _checkFinite('clearRect', <double>[x, y, w, h]);
     if (ignoreClearRect) return;
+    if (_jsDoc != null) {
+      // jsPDF: `fillStyle = '#ffffff'; fillRect(...)`. The previous fill
+      // style is restored afterwards (jsPDF leaves it white).
+      final String oldStyle = _ctx.fillStyle;
+      final Object? oldPaint = _ctx.fillPaint;
+      final bool oldTransparent = _ctx.isFillTransparent;
+      final double oldOpacity = _ctx.fillOpacity;
+      fillStyle = '#ffffff';
+      if (globalAlpha != 0) _jsRectOperation(x, y, w, h, stroke: false);
+      _ctx
+        ..fillStyle = oldStyle
+        ..fillPaint = oldPaint
+        ..isFillTransparent = oldTransparent
+        ..fillOpacity = oldOpacity;
+      _jsEmitFillStyle();
+      return;
+    }
     _paintPath(_temporaryRectPath(x, y, w, h),
         stroke: false, mode: _PaintMode.clear);
   }
@@ -997,7 +1126,12 @@ class Context2D {
     _checkFinite('fillText', <double>[x, y]);
     if (maxWidth != null && maxWidth.isNaN) maxWidth = null;
     if (_isFillTransparent) return;
-    _putText(text: text, x: x, y: y, maxWidth: maxWidth, stroke: false);
+    if (_jsTextIsPlain(stroke: false)) {
+      _jsPutText(text, x, y, maxWidth, stroke: false);
+      return;
+    }
+    _jsKeepDocumentFont(() =>
+        _putText(text: text, x: x, y: y, maxWidth: maxWidth, stroke: false));
   }
 
   /// Draws stroked (outlined) text.
@@ -1005,7 +1139,39 @@ class Context2D {
     _checkFinite('strokeText', <double>[x, y]);
     if (maxWidth != null && maxWidth.isNaN) maxWidth = null;
     if (_isStrokeTransparent) return;
-    _putText(text: text, x: x, y: y, maxWidth: maxWidth, stroke: true);
+    if (_jsTextIsPlain(stroke: true)) {
+      _jsPutText(text, x, y, maxWidth, stroke: true);
+      return;
+    }
+    _jsKeepDocumentFont(() =>
+        _putText(text: text, x: x, y: y, maxWidth: maxWidth, stroke: true));
+  }
+
+  /// Whether text can be written like jsPDF does: no Dart extension paint,
+  /// a rotation + uniform scale transform and a left-to-right direction.
+  ///
+  /// Otherwise the text uses the exact text matrix of the Dart pipeline
+  /// (jsPDF ignores skews, non-uniform scales and reflections).
+  bool _jsTextIsPlain({required bool stroke}) =>
+      !_jsNeedsExtension(stroke: stroke) &&
+      _JsPdfPipeline._jsIsSimilarity(_ctx.transform) &&
+      _ctx.direction != 'rtl';
+
+  /// Runs [draw] and restores the document font and size it changes.
+  void _jsKeepDocumentFont(void Function() draw) {
+    final JsPdf? doc = _jsDoc;
+    if (doc == null) {
+      draw();
+      return;
+    }
+    final PdfFont font = doc.getFont();
+    final double size = doc.getFontSize();
+    draw();
+    final RGBAColor rgba = getRGBA(_ctx.fillStyle);
+    doc
+      ..setFont(font.fontName, fontStyle: font.fontStyle)
+      ..setFontSize(size)
+      ..setTextColor(rgba.r, rgba.g, rgba.b, <String, double>{'a': rgba.a});
   }
 
   /// Measures [text] with the current font (document units).
@@ -1114,10 +1280,10 @@ class Context2D {
 
   /// Pushes the drawing state (styles, transform, clip, paints, ...).
   ///
-  /// Unlike the JS plugin no `q` operator is written: every drawing
-  /// operation is emitted as a self-contained `q ... Q` block, so the PDF
-  /// graphics state never needs to be balanced across pages.
+  /// As in jsPDF, a `q` operator is written on every page of the document
+  /// (even when [doStackPush] is false).
   void save([bool doStackPush = true]) {
+    if (_jsDoc != null) _jsSave();
     if (!doStackPush) return;
     _ctx.fontSize ??= _fontSizePt;
     _ctxStack.add(_ctx);
@@ -1129,7 +1295,11 @@ class Context2D {
   /// The current path, the current point and the text auto paging offset
   /// are not part of the drawing state and survive the restore (HTML canvas
   /// semantics).
+  ///
+  /// As in jsPDF, a `Q` operator is written on every page of the document
+  /// and the restored styles are written again.
   void restore([bool doStackPop = true]) {
+    if (_jsDoc != null) _jsRestore();
     if (!doStackPop || _ctxStack.isEmpty) return;
     final List<Map<String, dynamic>> currentPath = _ctx.path;
     final PdfPoint lastPoint = _ctx.lastPoint;
@@ -1138,11 +1308,12 @@ class Context2D {
     _ctx.path = currentPath;
     _ctx.lastPoint = lastPoint;
     _ctx.prevPageLastElemOffset = offset;
+    if (_jsDoc != null) _jsAfterRestore();
   }
 
   /// Not supported (as in the JS plugin).
   String toDataURL([String type = 'image/png', dynamic quality]) {
-    throw UnsupportedError('toDataURL is not implemented for Context2D.');
+    throw UnsupportedError('toDataUrl not implemented.');
   }
 
   // ---- Image ----
@@ -1193,6 +1364,23 @@ class Context2D {
       targetHeight = decoded.height.toDouble();
     } else {
       throw ArgumentError('drawImage requires x, y, width and height.');
+    }
+    final PdfMatrix transform = _ctx.transform;
+    if (!crop &&
+        swidth != null &&
+        _jsDoc != null &&
+        globalAlpha == 1 &&
+        !_hasShadow &&
+        _jsNormalComposite &&
+        transform.b == 0 &&
+        transform.c == 0 &&
+        transform.a > 0 &&
+        transform.d > 0) {
+      // jsPDF `drawImage(img, x, y, width, height)`. Crops (9 arguments),
+      // the natural size form (3 arguments, NaN in jsPDF), rotations and
+      // reflections use the exact Dart pipeline below.
+      _jsDrawImage(img, targetX, targetY, targetWidth, targetHeight);
+      return;
     }
     if (globalAlpha == 0) return;
 
@@ -2948,7 +3136,14 @@ class Context2D {
 
   void _setPage(int page) => _callPdf('setPage', <dynamic>[page]);
 
-  void _addPage() => _callPdf('addPage', const <dynamic>[]);
+  void _addPage() {
+    if (_jsDoc != null) {
+      // jsPDF `addPage`: the styles are written again on the new page.
+      _jsAddPage();
+      return;
+    }
+    _callPdf('addPage', const <dynamic>[]);
+  }
 
   void _emitRaw(String content) {
     if (content.isEmpty) return;
@@ -3238,6 +3433,41 @@ class Context2D {
         break;
       case 'margin':
         if (value is num || value is List) margin = value;
+        break;
+      case 'pageWrapXEnabled':
+        // JavaScript `Boolean(value)`.
+        pageWrapXEnabled = value != null && value != false && value != 0;
+        break;
+      case 'pageWrapYEnabled':
+        pageWrapYEnabled = value != null && value != false && value != 0;
+        break;
+      case 'pageWrapX':
+        if (value is num) pageWrapX = value.toDouble();
+        break;
+      case 'pageWrapY':
+        if (value is num) pageWrapY = value.toDouble();
+        break;
+      case 'lastBreak':
+        if (value is num) lastBreak = value.toDouble();
+        break;
+      case 'pageBreaks':
+        if (value is List) {
+          pageBreaks = <double>[
+            for (final dynamic b in value)
+              if (b is num) b.toDouble(),
+          ];
+        }
+        break;
+      case 'lineDash':
+        if (value is List) {
+          lineDash = <double>[
+            for (final dynamic d in value)
+              if (d is num) d.toDouble(),
+          ];
+        }
+        break;
+      case 'fontFaces':
+        if (value is List?) fontFaces = value;
         break;
     }
   }

@@ -349,9 +349,9 @@ void main() {
       expect(pdf.getNumberOfPages(), 2);
       expect(_page(pdf, 1), isNot(contains(' rg')));
       final String page2 = _page(pdf, 2);
-      // y 250..270 on page 2 => 50..70 => PDF 150..130
-      expect(page2, contains('10 150 m'));
-      expect(page2, contains('60 130 l'));
+      // y 250..270 on page 2 => 50..70 => PDF 150..130 (jsPDF numbers).
+      expect(page2, contains('10. 150. m'));
+      expect(page2, contains('60. 130. l'));
     });
 
     test('shapes crossing a page break are drawn on both pages', () {
@@ -360,10 +360,10 @@ void main() {
       ctx.fillRect(10, 150, 50, 100);
 
       expect(pdf.getNumberOfPages(), 2);
-      expect(_page(pdf, 1), contains('10 50 m'));
-      expect(_page(pdf, 1), contains('60 -50 l'));
-      expect(_page(pdf, 2), contains('10 250 m'));
-      expect(_page(pdf, 2), contains('60 150 l'));
+      expect(_page(pdf, 1), contains('10. 50. m'));
+      expect(_page(pdf, 1), contains('60. -50. l'));
+      expect(_page(pdf, 2), contains('10. 250. m'));
+      expect(_page(pdf, 2), contains('60. 150. l'));
     });
 
     test('margins offset the content and clip pages when it spans', () {
@@ -375,13 +375,15 @@ void main() {
 
       final String page1 = _page(pdf, 1);
       final String page2 = _page(pdf, 2);
-      expect(page1, contains('10 10 180 180 re W n'));
+      // jsPDF: `rect(margin...).clip().discardPath()` in a q/Q block.
+      const String marginClip = 'q\n10. 190. 180. -180. re\nW\nn';
+      expect(page1, contains(marginClip));
       // device (10,170) + (margin 10, top margin 10) => (20,180) => PDF y 20
-      expect(page1, contains('20 20 m'));
+      expect(page1, contains('20. 20. m'));
       // page 2 shift: -180 + 10 => y 170 => 0 => PDF 200, y 190 => PDF 180
-      expect(page2, contains('20 200 m'));
-      expect(page2, contains('40 180 l'));
-      expect(page2, contains('10 10 180 180 re W n'));
+      expect(page2, contains('20. 200. m'));
+      expect(page2, contains('40. 180. l'));
+      expect(page2, contains(marginClip));
     });
 
     test('posX/posY shift content on the first page', () {
@@ -391,7 +393,7 @@ void main() {
         ..posX = 5
         ..posY = 30;
       ctx.fillRect(0, 0, 10, 10);
-      expect(_page(pdf, 1), contains('5 170 m'));
+      expect(_page(pdf, 1), contains('5. 170. m'));
       expect(pdf.getNumberOfPages(), 1);
     });
 
@@ -424,13 +426,14 @@ void main() {
       expect(_page(pdf, 1), contains('(first) Tj'));
       expect(_page(pdf, 1), isNot(contains('(cut) Tj')));
       expect(_page(pdf, 2), contains('(cut) Tj'));
-      expect(ctx.prevPageLastElemOffset, closeTo(18, 1e-9));
+      // jsPDF text box: height = getTextDimensions().h (20) and bottom =
+      // baseline + descent, descent = 20 × (lineHeightFactor − 1) = 3, so
+      // the box is y 161..181 (171..191 on page 1, bottom margin at 190).
+      expect(ctx.prevPageLastElemOffset, closeTo(19, 1e-9));
       // The text top is aligned with the top margin of page 2.
       final RegExpMatch td =
           RegExp(r'([\d.]+) ([\d.]+) Td\n\(cut\)').firstMatch(_page(pdf, 2))!;
-      final Context2dTextMetrics m = ctx.measureText('cut');
-      expect(200 - double.parse(td.group(2)!),
-          closeTo(10 + m.fontBoundingBoxAscent, 1e-6));
+      expect(200 - double.parse(td.group(2)!), closeTo(10 + 20 - 3, 1e-6));
     });
 
     test("slice mode draws the cut line on both pages", () {
@@ -483,8 +486,8 @@ void main() {
         ..rect(0, 0, 100, 400)
         ..clip()
         ..fillRect(10, 150, 10, 100);
-      expect(_page(pdf, 1), contains('W n'));
-      expect(_page(pdf, 2), contains('W n'));
+      expect(_page(pdf, 1), contains('W\nn'));
+      expect(_page(pdf, 2), contains('W\nn'));
     });
   });
 
@@ -536,7 +539,7 @@ void main() {
       expect(fake.textCalls.single.align, isNull);
     });
 
-    test('real font metrics drive top baseline with JsPdf', () {
+    test('jsPDF getBaseline drives the top baseline with JsPdf', () {
       final JsPdf pdf = _doc();
       final Context2D ctx = pdf.context2d
         ..font = '20px helvetica'
@@ -545,10 +548,12 @@ void main() {
       ctx.fillText('Hg', 0, 0);
       final RegExpMatch td =
           RegExp(r'([\d.]+) ([\d.]+) Td').firstMatch(_page(pdf, 1))!;
+      // jsPDF `getBaseline('top')`: y + fontSize - descent, with
+      // descent = fontSize × (lineHeightFactor − 1) = 3.
+      expect(200 - double.parse(td.group(2)!), closeTo(20 - 3, 1e-6));
       final Context2D probe = JsPdf(const JsPdfOptions(unit: 'pt')).context2d
         ..font = '20px helvetica';
       final double ascent = probe.measureText('Hg').fontBoundingBoxAscent;
-      expect(200 - double.parse(td.group(2)!), closeTo(ascent, 1e-6));
       expect(metrics.fontBoundingBoxAscent, closeTo(0, 1e-9));
       expect(metrics.alphabeticBaseline, closeTo(-ascent, 1e-9));
     });
@@ -566,7 +571,7 @@ void main() {
       expect(m.ideographicBaseline, closeTo(-3, 1e-9));
     });
 
-    test('rotated text is emitted with a cm matrix', () {
+    test('rotated text is emitted with a text matrix (jsPDF angle)', () {
       final JsPdf pdf = _doc();
       final Context2D ctx = pdf.context2d
         ..font = '10px helvetica'
@@ -575,9 +580,11 @@ void main() {
       ctx.fillText('R', 0, 0);
       final String content = _page(pdf, 1);
       // 90° clockwise on screen: the baseline points down the page and the
-      // glyph "up" vector points right => PDF matrix [0 -1 1 0 50 150].
-      expect(content, contains('0 -1 1 0 50 150 cm'));
-      expect(content, matches(RegExp(r'0\.? 0\.? Td')));
+      // glyph "up" vector points right => text matrix [0 -1 1 0 50 150]
+      // (jsPDF: `text(..., {angle: -90})`, cos(-90°) printed with the
+      // default float precision).
+      expect(content,
+          contains('0.0000000000000001 -1. 1. 0.0000000000000001 50. 150. Tm'));
     });
 
     test('strokeText uses render mode 1 and the stroke color', () {
@@ -589,8 +596,8 @@ void main() {
         ..strokeText('S', 10, 10);
       final String content = _page(pdf, 1);
       expect(content, contains('1 Tr'));
-      expect(content, contains('0 0 1 RG'));
-      expect(content, contains('2 w'));
+      expect(content, contains('0. 0. 1. RG'));
+      expect(content, contains('2. w'));
     });
 
     test('line-height in the font shorthand is exposed as lineHeight', () {
@@ -651,8 +658,9 @@ void main() {
         ..ignoreClearRect = false
         ..globalAlpha = 0.5
         ..clearRect(0, 0, 10, 10);
-      expect(_page(pdf, 1), contains('1 1 1 rg'));
+      expect(_page(pdf, 1), contains('1. 1. 1. rg'));
       expect(_page(pdf, 1), isNot(contains('gs')));
+      // Dart fix: jsPDF leaves fillStyle white after clearRect.
       expect(ctx.fillStyle, '#ff0000');
     });
 
@@ -830,27 +838,42 @@ void main() {
     });
 
     test('arc keeps the start angle and draws counterclockwise arcs', () {
+      // jsPDF stores an `arc` element, expanded to beziers when drawn.
       final Context2D ctx = Context2D(_FakePdf())
         ..beginPath()
         ..arc(0, 0, 10, pi / 2, 0, true);
-      final Map<String, dynamic> start = ctx.path[1];
-      expect(start['x'], closeTo(0, 1e-9));
-      expect(start['y'], closeTo(10, 1e-9));
-      final Map<String, dynamic> end = ctx.path.last;
-      expect(end['x'], closeTo(10, 1e-9));
-      expect(end['y'], closeTo(0, 1e-9));
-      // 90° counterclockwise = a single segment.
-      expect(ctx.path.where((Map<String, dynamic> e) => e['type'] == 'bct'),
-          hasLength(1));
+      expect(ctx.path[1], <String, dynamic>{
+        'type': 'arc',
+        'x': 0.0,
+        'y': 0.0,
+        'radius': 10.0,
+        'startAngle': pi / 2,
+        'endAngle': 0.0,
+        'counterclockwise': true,
+      });
+      final JsPdf pdf = _doc();
+      pdf.context2d
+        ..beginPath()
+        ..arc(0, 0, 10, pi / 2, 0, true)
+        ..stroke();
+      final String content = _page(pdf, 1);
+      // Starts at (0, 10) and, 90° counterclockwise, is a single segment.
+      // (x is cos(-3π/2) × 10 printed with the default float precision.)
+      expect(
+          content,
+          contains(
+              '-0.0000000000000018 190. m\n5.52 190. 10. 194.48 10. 200. c'));
+      expect(RegExp(r' c\n').allMatches(content), hasLength(1));
     });
 
     test('arc connects to the current point with a line', () {
-      final Context2D ctx = Context2D(_FakePdf())
+      final JsPdf pdf = _doc();
+      pdf.context2d
         ..beginPath()
         ..moveTo(0, 0)
-        ..arc(20, 0, 5, 0, pi);
-      expect(ctx.path[2]['type'], 'lt');
-      expect(ctx.path[2]['x'], closeTo(25, 1e-9));
+        ..arc(20, 0, 5, 0, pi)
+        ..stroke();
+      expect(_page(pdf, 1), contains('0. 200. m\n25. 200. l\n'));
     });
 
     test('arcs stay exact under non-uniform scale (ellipse points)', () {
@@ -975,7 +998,7 @@ void main() {
       final JsPdf pdf = _doc();
       pdf.context2d.drawImage(_tilePng, 10, 20);
       expect(_page(pdf, 1), matches(RegExp(r'8\.? 0 0 8\.? 10\.? 172\.? cm')));
-      expect(_page(pdf, 1), contains('/I1 Do'));
+      expect(_page(pdf, 1), contains('/I0 Do'));
     });
 
     test('drawImage under rotation is placed with a cm matrix', () {
@@ -987,7 +1010,7 @@ void main() {
       final String content = _page(pdf, 1);
       expect(content, contains('0 -1 1 0 100 100 cm'));
       expect(content, matches(RegExp(r'16\.? 0 0 8\.? 0\.? -8\.? cm')));
-      expect(content, contains('/I1 Do'));
+      expect(content, contains('/I0 Do'));
     });
 
     test('drawImage honours globalAlpha and clipping', () {
@@ -1012,7 +1035,7 @@ void main() {
         ..drawImage(_tilePng, 10, 10, 20, 20);
       final String content = _page(pdf, 1);
       expect(content.indexOf('13 187 m'), greaterThanOrEqualTo(0));
-      expect(content.indexOf('13 187 m'), lessThan(content.indexOf('/I1 Do')));
+      expect(content.indexOf('13 187 m'), lessThan(content.indexOf('/I0 Do')));
     });
 
     test("'text' auto paging crops text to the page width", () {
@@ -1174,7 +1197,7 @@ void main() {
         ..fillRect(120, 120, 40, 30);
       final String content = _page(pdf, 1);
       expect('/C2dSh1 Do'.allMatches(content).length, 2);
-      expect(content, matches(RegExp(r'h\nW n\n[-\d. ]+ cm\n/C2dSh2 Do\nQ')));
+      expect(content, matches(RegExp(r'l\nW n\n[-\d. ]+ cm\n/C2dSh2 Do\nQ')));
     });
 
     test('fully transparent shadow color draws nothing', () {
@@ -1196,7 +1219,7 @@ void main() {
       final String content = _page(pdf, 1);
       expect(content.indexOf('/C2dSh1 Do'), greaterThanOrEqualTo(0));
       expect(
-          content.indexOf('/C2dSh1 Do'), lessThan(content.indexOf('/I1 Do')));
+          content.indexOf('/C2dSh1 Do'), lessThan(content.indexOf('/I0 Do')));
       final _ShadowImage image = _shadowImage(pdf, pdf.output() as String);
       expect(image.centerX, closeTo(23, 0.3));
       expect(image.energy, closeTo(400 * 4, 400 * 4 * 0.02));

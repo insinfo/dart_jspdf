@@ -65,8 +65,8 @@ void main() {
             scale: 1, backgroundColor: null, hasBackgroundColor: true));
     final String ops = contentStreams(doc);
 
-    expect(ops, contains('1 1 0 rg'), reason: 'yellow background');
-    expect(ops, contains('0 0 1 rg'), reason: 'blue border');
+    expect(ops, contains('1. 1. 0. rg'), reason: 'yellow background');
+    expect(ops, contains('0. 0. 1. rg'), reason: 'blue border');
     expect(ops, contains('(Hello) Tj'));
     expect(ops, contains('(PDF) Tj'));
     expect(ops, contains('(world) Tj'));
@@ -120,10 +120,10 @@ void main() {
     expect(called, isTrue);
     final String ops = contentStreams(doc);
     expect(ops, contains('(Scaled) Tj'));
-    expect(ops, contains('0 1 0 rg'), reason: 'green background');
+    expect(ops, contains('0. 1. 0. rg'), reason: 'green background');
     expect(document.querySelector('.html2pdf__overlay'), isNull);
     // Scale 0.5: the 800px wide container becomes 400pt wide.
-    expect(ops, contains('400 '));
+    expect(ops, matches(RegExp(r'(^|\s)400\.? ')));
   });
 
   test('html() accepts an Element and keeps the source untouched', () async {

@@ -360,17 +360,23 @@ void main() {
       expect(pdf.canvas.height, equals(600));
     });
 
-    test('canvas width resets to 150 on non-positive value', () {
+    // jsPDF canvas.js: NaN, non-integer and negative sizes reset to the
+    // default; 0 is a valid size.
+    test('canvas width resets to 150 on invalid value', () {
       final pdf = JsPdf();
       pdf.canvas.width = 0;
-      expect(pdf.canvas.width, equals(150));
+      expect(pdf.canvas.width, equals(0));
       pdf.canvas.width = -5;
+      expect(pdf.canvas.width, equals(150));
+      pdf.canvas.width = 1.5;
       expect(pdf.canvas.width, equals(150));
     });
 
-    test('canvas height resets to 300 on non-positive value', () {
+    test('canvas height resets to 300 on invalid value', () {
       final pdf = JsPdf();
       pdf.canvas.height = 0;
+      expect(pdf.canvas.height, equals(0));
+      pdf.canvas.height = -1;
       expect(pdf.canvas.height, equals(300));
     });
 

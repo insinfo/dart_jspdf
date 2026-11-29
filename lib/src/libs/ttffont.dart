@@ -1315,6 +1315,9 @@ class TTFFont {
     ascender = (ascender * scaleFactor).round();
     decender = (decender * scaleFactor).round();
     lineGapScaled = (lineGapScaled * scaleFactor).round();
+    // Scaled to the 1000-unit glyph space like the ascender. ttffont.js
+    // keeps the OS/2 values in font units (a bug for fonts whose
+    // unitsPerEm is not 1000), so its reference PDFs differ here.
     capHeight = (os2.exists && os2.capHeight != 0)
         ? (os2.capHeight * scaleFactor).round()
         : ascender;

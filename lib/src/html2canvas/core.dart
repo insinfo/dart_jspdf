@@ -5,6 +5,9 @@
 /// `core/cache-storage.ts` and `css/layout/bounds.ts`. Pure Dart.
 library;
 
+import 'dart:async';
+import 'dart:math' as math;
+
 /// Axis-aligned rectangle in CSS pixels (port of `Bounds`).
 class Bounds {
   /// Left coordinate.
@@ -152,7 +155,7 @@ class Html2CanvasResourceOptions {
   /// Image load timeout in ms (0 = none).
   final int imageTimeout;
 
-  /// Proxy URL for cross-origin images (not supported, kept for parity).
+  /// Proxy URL for cross-origin images (used by [Html2CanvasCache]).
   final String? proxy;
 
   /// Load cross-origin images with CORS.
@@ -165,6 +168,203 @@ class Html2CanvasResourceOptions {
     this.proxy,
     this.useCORS = false,
   });
+}
+
+/// Browser feature flags read by [Html2CanvasCache] (port of the matching
+/// entries of `FEATURES` in `core/features.ts`).
+///
+/// Upstream detects them lazily in the browser; this port assumes a modern
+/// browser (all `true`). Platforms and tests may override them.
+abstract final class Html2CanvasFeatures {
+  /// `FEATURES.SUPPORT_SVG_DRAWING`.
+  static bool supportSvgDrawing = true;
+
+  /// `FEATURES.SUPPORT_CORS_IMAGES`.
+  static bool supportCorsImages = true;
+
+  /// `FEATURES.SUPPORT_CORS_XHR`.
+  static bool supportCorsXhr = true;
+
+  /// `FEATURES.SUPPORT_RESPONSE_TYPE` (proxy responses as `blob`).
+  static bool supportResponseType = true;
+}
+
+/// Origin of the current window, for same-origin checks (port of
+/// `CacheStorage` of `cache-storage.ts`).
+abstract final class CacheStorage {
+  static Uri? _base;
+  static String _origin = 'about:blank';
+
+  /// `protocol + hostname + port` of [url] resolved against the window
+  /// location (`about:blank` before [setContext]).
+  static String getOrigin(String url) {
+    final Uri? base = _base;
+    if (base == null) {
+      return 'about:blank';
+    }
+    try {
+      final Uri uri = base.resolve(url);
+      return '${uri.scheme}:${uri.host}${uri.hasPort ? uri.port : ''}';
+    } on FormatException {
+      return url;
+    }
+  }
+
+  /// Whether [src] has the origin of the window.
+  static bool isSameOrigin(String src) => getOrigin(src) == _origin;
+
+  /// Sets the window whose origin is used (upstream takes the `Window`;
+  /// this port takes its `location.href`).
+  static void setContext(String locationHref) {
+    _base = Uri.parse(locationHref);
+    _origin = getOrigin(locationHref);
+  }
+}
+
+/// Loads an image (port of `new Image()`, `img.crossOrigin = crossOrigin`
+/// and `img.src = src` in `Cache.loadImage`). Completes on `onload` and
+/// fails on `onerror`. [crossOrigin] is `'anonymous'` or `null`.
+typedef Html2CanvasImageLoader = Future<Html2CanvasImage> Function(
+    String src, String? crossOrigin);
+
+/// Fetches [url] through the proxy (port of the `XMLHttpRequest` of
+/// `Cache.proxy`) and completes with the image source (the text response,
+/// or a data URL when [responseType] is `blob`). [timeout] is the request
+/// timeout in ms (0 = none).
+typedef Html2CanvasProxyLoader = Future<String> Function(
+    String url, String responseType, int timeout);
+
+final RegExp _inlineSvg = RegExp(r'^data:image/svg\+xml', caseSensitive: false);
+final RegExp _inlineBase64 =
+    RegExp(r'^data:image/.*;base64,', caseSensitive: false);
+final RegExp _inlineImg = RegExp(r'^data:image/.*', caseSensitive: false);
+
+bool _isRenderable(String src) =>
+    Html2CanvasFeatures.supportSvgDrawing || !_isSvg(src);
+bool _isInlineImage(String src) => _inlineImg.hasMatch(src);
+bool _isInlineBase64Image(String src) => _inlineBase64.hasMatch(src);
+bool _isBlobImage(String src) => src.startsWith('blob');
+bool _isSvg(String src) =>
+    src.substring(math.max(0, src.length - 3)).toLowerCase() == 'svg' ||
+    _inlineSvg.hasMatch(src);
+
+/// Image cache (port of `Cache` of `cache-storage.ts`). The platform part
+/// (creating images, proxy requests) is delegated to [loadImage] and
+/// [proxyLoader].
+class Html2CanvasCache implements Html2CanvasResourceCache {
+  /// Loader options.
+  final Html2CanvasResourceOptions options;
+
+  /// Logger.
+  final Html2CanvasLogger? logger;
+
+  /// Creates platform images.
+  final Html2CanvasImageLoader loadImage;
+
+  /// Proxy requests (`null` = no proxy support on this platform).
+  final Html2CanvasProxyLoader? proxyLoader;
+
+  final Map<String, Future<Html2CanvasImage?>> _cache =
+      <String, Future<Html2CanvasImage?>>{};
+
+  /// Creates a cache.
+  Html2CanvasCache(
+    this.options, {
+    required this.loadImage,
+    this.proxyLoader,
+    this.logger,
+  });
+
+  @override
+  Future<void> addImage(String src) {
+    final Future<void> result = Future<void>.value();
+    if (has(src)) {
+      return result;
+    }
+
+    if (_isBlobImage(src) || _isRenderable(src)) {
+      final Future<Html2CanvasImage?> image = _cache[src] = _loadImage(src);
+      // prevent unhandled rejection
+      image.then<void>((_) {}, onError: (Object _) {});
+      return result;
+    }
+
+    return result;
+  }
+
+  /// The pending load of [src], or `null` when it was not added (upstream
+  /// returns `undefined`). Fails when the image could not be loaded.
+  @override
+  Future<Html2CanvasImage?> match(String src) =>
+      _cache[src] ?? Future<Html2CanvasImage?>.value();
+
+  Future<Html2CanvasImage?> _loadImage(String key) async {
+    final bool isSameOrigin = CacheStorage.isSameOrigin(key);
+    final bool useCORS = !_isInlineImage(key) &&
+        options.useCORS &&
+        Html2CanvasFeatures.supportCorsImages &&
+        !isSameOrigin;
+    final bool useProxy = !_isInlineImage(key) &&
+        !isSameOrigin &&
+        !_isBlobImage(key) &&
+        options.proxy != null &&
+        Html2CanvasFeatures.supportCorsXhr &&
+        !useCORS;
+    if (!isSameOrigin &&
+        !options.allowTaint &&
+        !_isInlineImage(key) &&
+        !_isBlobImage(key) &&
+        !useProxy &&
+        !useCORS) {
+      return null;
+    }
+
+    String src = key;
+    if (useProxy) {
+      src = await _proxy(src);
+    }
+
+    logger?.debug('Added image ${key.substring(0, math.min(256, key.length))}');
+
+    //ios safari 10.3 taints canvas with data urls unless crossOrigin is set to anonymous
+    final Future<Html2CanvasImage> image = loadImage(
+        src, _isInlineBase64Image(src) || useCORS ? 'anonymous' : null);
+    if (options.imageTimeout > 0) {
+      final Duration timeout = Duration(milliseconds: options.imageTimeout);
+      return image.timeout(timeout,
+          onTimeout: () => throw TimeoutException(
+              'Timed out (${options.imageTimeout}ms) loading image', timeout));
+    }
+    return image;
+  }
+
+  /// Whether [key] was added.
+  bool has(String key) => _cache.containsKey(key);
+
+  /// Added keys.
+  Future<List<String>> keys() =>
+      Future<List<String>>.value(_cache.keys.toList());
+
+  Future<String> _proxy(String src) {
+    final String? proxy = options.proxy;
+
+    if (proxy == null || proxy.isEmpty) {
+      throw StateError('No proxy defined');
+    }
+    final Html2CanvasProxyLoader? loader = proxyLoader;
+    if (loader == null) {
+      throw UnsupportedError('Proxy requests are not supported');
+    }
+
+    final String responseType =
+        Html2CanvasFeatures.supportResponseType ? 'blob' : 'text';
+    final String queryString = proxy.contains('?') ? '&' : '?';
+    return loader(
+        '$proxy${queryString}url=${Uri.encodeComponent(src)}'
+        '&responseType=$responseType',
+        responseType,
+        options.imageTimeout);
+  }
 }
 
 /// Render context (port of `Context`): logger, cache and window bounds.

@@ -392,6 +392,13 @@ class _ContentStateTracker {
   bool _escape = false;
   int _nest = 0;
   int _cmSerial = 0;
+
+  /// Path construction operators since the last painting operator, and the
+  /// pending clipping operator (`W`/`W*`): clipping paths written directly
+  /// on the page (jsPDF `clip()`) are part of the replayed state.
+  final List<String> _pathOps = <String>[];
+  String? _clipOp;
+  int _clipSerial = 0;
   int _p1 = 32;
   int _p2 = 32;
   int _p3 = 32;
@@ -639,12 +646,36 @@ class _ContentStateTracker {
         _p1 = _p2 = _p3 = 32;
         return;
     }
+    if (_pathConstructionOperators.contains(op)) {
+      _pathOps.add(line());
+      return;
+    }
+    if (op == 'W' || op == 'W*') {
+      _clipOp = op;
+      return;
+    }
+    if (op == 'n' || _pathPaintingOperators.contains(op)) {
+      if (_clipOp != null && _pathOps.isNotEmpty) {
+        _set('clip#${_clipSerial++}',
+            <String>[..._pathOps, _clipOp!, 'n'].join('\n'));
+      }
+      _pathOps.clear();
+      _clipOp = null;
+    }
     if (_simpleStateOperators.contains(op)) {
       _set(op, line());
     } else if (_paintOperators.contains(op)) {
       paints = true;
     }
   }
+
+  static const Set<String> _pathConstructionOperators = <String>{
+    'm', 'l', 'c', 'v', 'y', 'h', 're', //
+  };
+
+  static const Set<String> _pathPaintingOperators = <String>{
+    'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'S', 's', //
+  };
 }
 
 /// Porter-Duff compositing of drawing operations (see the file comment).

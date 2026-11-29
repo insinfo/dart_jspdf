@@ -124,8 +124,17 @@ String compress(Map<dynamic, dynamic> data) {
     } else if (value is Map) {
       valuestring = compress(value);
     } else {
-      throw ArgumentError(
-          "Don't know what to do with value type ${value.runtimeType}.");
+      // Message uses JS `typeof` names, as in jsPDF.
+      final String type = value is String
+          ? 'string'
+          : value is num
+              ? 'number'
+              : value is bool
+                  ? 'boolean'
+                  : value is Function
+                      ? 'function'
+                      : 'object';
+      throw ArgumentError("Don't know what to do with value type $type.");
     }
 
     vals.add('$keystring$valuestring');

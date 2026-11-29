@@ -41,7 +41,7 @@ void main() {
     final String out = pdf.output() as String;
     expect(out, contains('/Subtype /Image'));
     expect(out, contains('/Width 2'));
-    expect(out, contains('/I1 Do'));
+    expect(out, contains('/I0 Do'));
   });
 
   test('texto árabe é modelado pelo plugin instalado por padrão', () {

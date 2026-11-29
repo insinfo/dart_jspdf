@@ -11,7 +11,8 @@
 ///   the current document instead of an `<iframe>` (dart:html only exposes
 ///   cross-frame wrappers for `contentWindow`). Stylesheets therefore apply
 ///   to the clone directly; media queries see the real viewport.
-/// * Images with a `proxy` are not supported (CORS or same-origin only).
+/// * Browser features read by the image cache are not detected
+///   ([Html2CanvasFeatures] assumes a modern browser).
 /// * The foreignObject renderer is not ported.
 library;
 
@@ -220,94 +221,81 @@ WorkerContainer createWorkerContainer(
 // Resource cache (cache-storage.ts)
 // ===========================================================================
 
-final RegExp _inlineBase64 =
-    RegExp(r'^data:image/.*;base64,', caseSensitive: false);
-final RegExp _inlineImg = RegExp(r'^data:image/.*', caseSensitive: false);
+/// Image cache backed by `<img>` elements and `XMLHttpRequest` proxy
+/// requests (the browser side of [Html2CanvasCache], port of `Cache`).
+class DomResourceCache extends Html2CanvasCache {
+  /// Creates a cache; also sets the [CacheStorage] origin to the current
+  /// window (done at module load upstream).
+  DomResourceCache(super.options, {super.logger})
+      : super(loadImage: _loadDomImage, proxyLoader: _proxyRequest) {
+    CacheStorage.setContext(window.location.href);
+  }
+}
 
-bool _isInlineImage(String src) => _inlineImg.hasMatch(src);
-bool _isInlineBase64Image(String src) => _inlineBase64.hasMatch(src);
-bool _isBlobImage(String src) => src.startsWith('blob');
-
-/// Image cache backed by `<img>` elements.
-class DomResourceCache implements Html2CanvasResourceCache {
-  /// Loader options.
-  final Html2CanvasResourceOptions options;
-
-  /// Logger.
-  final Html2CanvasLogger? logger;
-
-  final Map<String, Future<Html2CanvasImage?>> _cache =
-      <String, Future<Html2CanvasImage?>>{};
-
-  /// Creates a cache.
-  DomResourceCache(this.options, {this.logger});
-
-  bool _isSameOrigin(String src) {
-    try {
-      final Uri base = Uri.parse(window.location.href);
-      final Uri uri = base.resolve(src);
-      return uri.scheme == base.scheme &&
-          uri.host == base.host &&
-          uri.port == base.port;
-    } catch (_) {
-      return false;
+Future<Html2CanvasImage> _loadDomImage(String src, String? crossOrigin) {
+  final ImageElement img = ImageElement();
+  final Completer<Html2CanvasImage> completer = Completer<Html2CanvasImage>();
+  void resolve() {
+    if (!completer.isCompleted) {
+      final int w = img.naturalWidth > 0 ? img.naturalWidth : (img.width ?? 0);
+      final int h =
+          img.naturalHeight > 0 ? img.naturalHeight : (img.height ?? 0);
+      completer.complete(Html2CanvasImage(img, w.toDouble(), h.toDouble()));
     }
   }
 
-  @override
-  void addImage(String src) {
-    _cache.putIfAbsent(src, () => _loadImage(src));
+  img.onLoad.first.then((_) => resolve());
+  img.onError.first.then((Event e) {
+    if (!completer.isCompleted) completer.completeError(e);
+  });
+  if (crossOrigin != null) img.crossOrigin = crossOrigin;
+  img.src = src;
+  if (img.complete == true && img.naturalWidth > 0) {
+    // Inline XML images may fail to parse, throwing an Error later on
+    Timer(const Duration(milliseconds: 500), resolve);
+  }
+  return completer.future;
+}
+
+Future<String> _proxyRequest(String url, String responseType, int timeout) {
+  final Completer<String> completer = Completer<String>();
+  final String key = url.substring(0, math.min(256, url.length));
+  void fail(Object error) {
+    if (!completer.isCompleted) completer.completeError(error);
   }
 
-  @override
-  Future<Html2CanvasImage?> match(String src) {
-    return _cache.putIfAbsent(src, () => _loadImage(src));
-  }
-
-  Future<Html2CanvasImage?> _loadImage(String key) async {
-    final bool isSameOrigin = _isSameOrigin(key);
-    final bool useCORS =
-        !_isInlineImage(key) && options.useCORS && !isSameOrigin;
-    if (!isSameOrigin &&
-        !options.allowTaint &&
-        !_isInlineImage(key) &&
-        !_isBlobImage(key) &&
-        !useCORS) {
-      return null;
-    }
-    logger?.debug('Added image ${key.substring(0, math.min(256, key.length))}');
-    final ImageElement img = ImageElement();
-    final Completer<Html2CanvasImage?> completer =
-        Completer<Html2CanvasImage?>();
-    void resolve() {
-      if (!completer.isCompleted) {
-        final int w =
-            img.naturalWidth > 0 ? img.naturalWidth : (img.width ?? 0);
-        final int h =
-            img.naturalHeight > 0 ? img.naturalHeight : (img.height ?? 0);
-        completer.complete(Html2CanvasImage(img, w.toDouble(), h.toDouble()));
+  final HttpRequest xhr = HttpRequest();
+  xhr.onLoad.first.then((_) {
+    if (xhr.status == 200) {
+      if (responseType == 'text') {
+        if (!completer.isCompleted) completer.complete(xhr.response as String);
+      } else {
+        final FileReader reader = FileReader();
+        reader.onLoad.first.then((_) {
+          if (!completer.isCompleted) {
+            completer.complete(reader.result as String);
+          }
+        });
+        reader.onError.first.then(fail);
+        reader.readAsDataUrl(xhr.response as Blob);
       }
+    } else {
+      fail(StateError(
+          'Failed to proxy resource $key with status code ${xhr.status}'));
     }
-
-    img.onLoad.first.then((_) => resolve());
-    img.onError.first.then((_) {
-      if (!completer.isCompleted) completer.complete(null);
-    });
-    if (_isInlineBase64Image(key) || useCORS) img.crossOrigin = 'anonymous';
-    img.src = key;
-    if (img.complete == true && img.naturalWidth > 0) {
-      Timer(const Duration(milliseconds: 500), resolve);
-    }
-    if (options.imageTimeout > 0) {
-      Timer(Duration(milliseconds: options.imageTimeout), () {
-        if (!completer.isCompleted) {
-          logger?.error('Timed out (${options.imageTimeout}ms) loading image');
-          completer.complete(null);
-        }
-      });
-    }
-    return completer.future;
+  });
+  xhr.onError.first.then(fail);
+  xhr.open('GET', url);
+  if (responseType != 'text') {
+    xhr.responseType = responseType;
   }
+  if (timeout > 0) {
+    xhr.timeout = timeout;
+    xhr.onTimeout.first.then(
+        (_) => fail(StateError('Timed out (${timeout}ms) proxying $key')));
+  }
+  xhr.send();
+  return completer.future;
 }
 
 // ===========================================================================

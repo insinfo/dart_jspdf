@@ -23,39 +23,64 @@ class PdfCanvas {
 
   int _width = 150;
   int _height = 300;
-  final List<dynamic> _childNodes = [];
-  final Map<String, dynamic> style = {};
+  List<dynamic> _childNodes = [];
+
+  /// Style of the canvas (mirrors the HTML canvas `style` property).
+  Map<String, dynamic> style = {};
+
+  /// Whether [value] is a valid canvas size (jsPDF: a non-negative integer).
+  static bool _isValidSize(num? value) =>
+      value != null &&
+      !value.isNaN &&
+      value.isFinite &&
+      value == value.truncate() &&
+      value >= 0;
 
   /// Width of the canvas in CSS pixels.
   ///
-  /// Setting this to a non-positive integer resets to the default of 150.
+  /// As in jsPDF, `null`, NaN, non-integer and negative values reset it to
+  /// the default of 150; with [Context2D.pageWrapXEnabled] the context's
+  /// `pageWrapX` becomes `width + 1`.
   int get width => _width;
-  set width(int value) {
-    _width = (value <= 0) ? 150 : value;
+  set width(num? value) {
+    _width = _isValidSize(value) ? value!.toInt() : 150;
+    if (_context2d.pageWrapXEnabled) {
+      _context2d.pageWrapX = (_width + 1).toDouble();
+    }
   }
 
   /// Height of the canvas in CSS pixels.
   ///
-  /// Setting this to a non-positive integer resets to the default of 300.
+  /// As in jsPDF, `null`, NaN, non-integer and negative values reset it to
+  /// the default of 300; with [Context2D.pageWrapYEnabled] the context's
+  /// `pageWrapY` becomes `height + 1`.
   int get height => _height;
-  set height(int value) {
-    _height = (value <= 0) ? 300 : value;
+  set height(num? value) {
+    _height = _isValidSize(value) ? value!.toInt() : 300;
+    if (_context2d.pageWrapYEnabled) {
+      _context2d.pageWrapY = (_height + 1).toDouble();
+    }
   }
 
   /// Child nodes (mirrors the HTML canvas `childNodes` property).
   List<dynamic> get childNodes => _childNodes;
+  set childNodes(List<dynamic> value) => _childNodes = value;
 
-  /// Returns the drawing context for the given [contextType].
+  /// Returns the drawing context for the given [contextType] (default
+  /// `'2d'`).
   ///
   /// Only `'2d'` is supported; all other values return `null`.
   ///
   /// [contextAttributes] keys that match properties on [Context2D] are
   /// applied to the context before returning it.
-  Context2D? getContext(
-    String contextType, [
+  Context2D? getContext([
+    String? contextType,
     Map<String, dynamic>? contextAttributes,
   ]) {
-    if (contextType != '2d') return null;
+    // JavaScript `contextType || "2d"`.
+    final String type =
+        contextType == null || contextType.isEmpty ? '2d' : contextType;
+    if (type != '2d') return null;
 
     if (contextAttributes != null) {
       for (final entry in contextAttributes.entries) {
@@ -68,7 +93,7 @@ class PdfCanvas {
 
   /// Not supported — always throws [UnsupportedError].
   String toDataURL([String type = 'image/png', dynamic encoderOptions]) {
-    throw UnsupportedError('toDataURL is not implemented for PdfCanvas.');
+    throw UnsupportedError('toDataURL is not implemented.');
   }
 
   /// Internal: called by [JsPdf] to wire up the context after construction.

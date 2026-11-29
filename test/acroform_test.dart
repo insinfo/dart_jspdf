@@ -90,6 +90,9 @@ void main() {
   });
 
   group('AcroForm document structure', () {
+    // Unlike jsPDF (which omits them), /AcroForm has a default /DA and the
+    // /DR fonts, and text fields carry their /DA (required for variable
+    // text by the PDF specification).
     test('catalog references /AcroForm with resolvable /Fields, /DA, /DR', () {
       final JsPdf doc = JsPdf();
       doc.addField(AcroFormTextField()
@@ -248,6 +251,7 @@ void main() {
           .key;
       expect(objs[int.parse(ap.group(1)!)], contains('/$zapfKey '));
       expect(objs[int.parse(ap.group(1)!)], contains('(3) Tj'));
+      expect(field, contains('/DA (/$zapfKey 0 Tf 0. g)'));
       expect(_acroForm(pdf), contains('/$zapfKey '));
     });
 
@@ -273,6 +277,7 @@ void main() {
       expect(a.caption, 'l');
       final String pdf = _out(doc);
       final Map<int, String> objs = _objects(pdf);
+      // Unlike jsPDF, /Fields lists only root fields (PDF specification).
       final List<String> roots = _fieldBodies(pdf);
       expect(roots, hasLength(1), reason: 'kids are not top-level fields');
       final String parent = roots.single;

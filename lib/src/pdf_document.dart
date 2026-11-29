@@ -1,6 +1,6 @@
 import 'pdf_security.dart';
 import 'pubsub.dart';
-import 'libs/zlib_codec.dart';
+import 'modules/filters.dart';
 import 'utils.dart';
 
 /// Construtor de objetos e estrutura interna do documento PDF.
@@ -12,6 +12,10 @@ import 'utils.dart';
 /// newObject, newObjectDeferred, putStream, putPages, buildDocument, etc.
 
 /// Representa uma caixa delimitadora de página PDF.
+/// Package version, written as `/Producer (jsPDF <version>)` like jsPDF's
+/// `jsPDF.version`.
+const String jsPdfVersion = '2.0.0';
+
 class MediaBox {
   double bottomLeftX;
   double bottomLeftY;
@@ -115,8 +119,16 @@ class PdfDocumentBuilder {
   late int _resourceDictionaryObjId;
 
   final String Function(num) _hpf;
-  final String _pdfVersion;
-  final bool _compress;
+  String _pdfVersion;
+
+  /// Versão PDF escrita por [putHeader] (`setPdfVersion` do jsPDF).
+  String get pdfVersion => _pdfVersion;
+  set pdfVersion(String value) => _pdfVersion = value;
+
+  /// jsPDF's document `filters` (`options.filters`, or `['FlateEncode']`
+  /// when `compress` is `true`), applied by [putStream] to every stream
+  /// that does not pass its own `filters`.
+  List<String> filters;
 
   /// Barramento de eventos opcional usado para notificar plugins durante a
   /// montagem do documento (`buildDocument`, `putPage`, `postPutPages`,
@@ -147,9 +159,10 @@ class PdfDocumentBuilder {
     String pdfVersion = '1.3',
     String Function(num)? hpf,
     bool compress = false,
+    List<String>? filters,
   })  : _pdfVersion = pdfVersion,
         _hpf = hpf ?? createHpf(16),
-        _compress = compress,
+        filters = filters ?? (compress ? <String>['FlateEncode'] : <String>[]),
         _outputDestination = [] {
     _outputDestination = _content;
     _rootDictionaryObjId = newObjectDeferred();
@@ -324,7 +337,7 @@ class PdfDocumentBuilder {
 
   /// Emite um stream PDF com dados e filtros.
   void putStream({
-    required String data,
+    String data = '',
     List<String>? filters,
     List<String>? alreadyAppliedFilters,
     bool addLength1 = false,
@@ -337,23 +350,27 @@ class PdfDocumentBuilder {
     // um encryptor explícito (fontes, patterns, form XObjects de plugins).
     final String Function(String) effectiveEncryptor =
         encryptor ?? getEncryptor(objectId ?? _currentObjectId);
-    // filters serão usados quando suporte a compressão for adicionado
     final keyValues = <Map<String, String>>[
       ...?additionalKeyValues,
     ];
 
-    var processedData = data;
-    final reverseChain = <String>[];
-
-    if (_compress &&
-        processedData.isNotEmpty &&
-        alreadyAppliedFilters?.contains('FlateDecode') != true) {
-      final compressed = ZLibCodec().encode(
-        processedData.codeUnits.map((int codeUnit) => codeUnit & 0xff).toList(),
-      );
-      processedData = String.fromCharCodes(compressed);
-      reverseChain.add('FlateDecode');
+    // jsPDF: `alreadyAppliedFilters` are written as `/Name` after the
+    // reverse chain of the document filters.
+    final List<String> applied = <String>[
+      for (final String f in alreadyAppliedFilters ?? const <String>[])
+        f.startsWith('/') ? f : '/$f',
+    ];
+    List<String> chain = filters ?? this.filters;
+    if (applied.contains('/FlateDecode')) {
+      // Data that is already deflated is not deflated again (jsPDF's
+      // putImage removes FlateEncode from the filters for images).
+      chain = <String>[
+        for (final String f in chain)
+          if (f != 'FlateEncode' && f != '/FlateEncode') f,
+      ];
     }
+    final FilterResult processed = processDataByFilters(data, chain);
+    final String processedData = processed.data;
 
     final valueOfLength1 = data.length;
 
@@ -365,12 +382,9 @@ class PdfDocumentBuilder {
       }
     }
 
-    // Monta filter string
-    final filterParts = [
-      ...reverseChain,
-      ...?alreadyAppliedFilters,
-    ];
-    final filterAsString = filterParts.map((f) => '/$f').join(' ');
+    // jsPDF concatenates the reverse chain and the applied filters without
+    // a separator (`/ASCIIHexDecode/FlateDecode`).
+    final String filterAsString = processed.reverseChain + applied.join(' ');
 
     if (filterAsString.isNotEmpty) {
       final slashCount = '/'.allMatches(filterAsString).length;
@@ -378,6 +392,19 @@ class PdfDocumentBuilder {
         keyValues.add({'key': 'Filter', 'value': filterAsString});
       } else {
         keyValues.add({'key': 'Filter', 'value': '[$filterAsString]'});
+        // One `null` DecodeParms entry per filter of the reverse chain.
+        final int chainLength = '/'.allMatches(processed.reverseChain).length;
+        for (int j = 0; j < keyValues.length; j++) {
+          if (keyValues[j]['key'] == 'DecodeParms') {
+            keyValues[j] = <String, String>{
+              'key': 'DecodeParms',
+              'value': '[${<String>[
+                for (int i = 0; i < chainLength; i++) 'null',
+                keyValues[j]['value']!,
+              ].join(' ')}]',
+            };
+          }
+        }
       }
     }
 
@@ -449,7 +476,9 @@ class PdfDocumentBuilder {
     }
 
     if (ctx.annotations.isNotEmpty) {
-      final String annotationObjects = ctx.annotations
+      // Como o annotations.js do jsPDF: `/Annots [`, uma entrada por linha
+      // e `]`.
+      final List<String> annotationObjects = ctx.annotations
           .map((Map<String, dynamic> annotation) {
             final Object? pdf = annotation['pdf'];
             if (pdf is String Function()) {
@@ -458,9 +487,11 @@ class PdfDocumentBuilder {
             return pdf?.toString() ?? '';
           })
           .where((String value) => value.isNotEmpty)
-          .join(' ');
+          .toList();
       if (annotationObjects.isNotEmpty) {
-        out('/Annots [$annotationObjects]');
+        out('/Annots [');
+        annotationObjects.forEach(out);
+        out(']');
       }
     }
 
@@ -505,8 +536,7 @@ class PdfDocumentBuilder {
     // Emite dicionário de páginas raiz
     newObjectDeferredBegin(_rootDictionaryObjId, doOutput: true);
     out('<</Type /Pages');
-    final kids =
-        '/Kids [${pageObjectNumbers.map((id) => '$id 0 R').join(' ')}]';
+    final kids = '/Kids [${pageObjectNumbers.map((id) => '$id 0 R ').join()}]';
     out(kids);
     out('/Count $numberOfPages');
     out('>>');
@@ -548,12 +578,15 @@ class PdfDocumentBuilder {
     final int infoObjectId = newObject();
     final enc = security?.encryptor(infoObjectId, 0) ?? (String d) => d;
     out('<<');
-    out('/Producer (${pdfEscape(enc("jsPDF Dart Port 1.0.0"))})');
+    out('/Producer (${pdfEscape(enc('jsPDF $jsPdfVersion'))})');
     if (documentProperties != null) {
       for (final entry in documentProperties.entries) {
         if (entry.value.isNotEmpty) {
           final key = entry.key[0].toUpperCase() + entry.key.substring(1);
-          out('/$key (${pdfEscape(enc(entry.value))})');
+          // Text strings outside Latin-1 become UTF-16BE with a BOM
+          // (jsPDF's pdfEscape → to8bitStream), converted before the
+          // encryption so encrypted documents keep them intact.
+          out('/$key (${pdfEscape(enc(to8bitStream(entry.value)))})');
         }
       }
     }
@@ -593,7 +626,10 @@ class PdfDocumentBuilder {
       default:
         var pcn = zoom;
         if (pcn.endsWith('%')) {
-          final zoomNum = int.parse(pcn.replaceAll('%', '')) / 100;
+          // jsPDF: parseInt(zoomMode) / 100 (integer part only).
+          final zoomNum =
+              int.parse(RegExp(r'^\d*').stringMatch(pcn)!.padLeft(1, '0')) /
+                  100;
           out('/OpenAction [3 0 R /XYZ null null ${f2(zoomNum)}]');
         } else {
           final zoomNum = double.tryParse(pcn);
@@ -759,7 +795,12 @@ class PdfDocumentBuilder {
     return _content.join('\n');
   }
 
+  /// `parseFloat(hpf(x))` stringified as JavaScript does (`0`, not `0.0`).
   String _parseFloat(String value) {
-    return double.parse(value).toString();
+    final double v = double.parse(value);
+    if (v == v.truncateToDouble() && v.abs() < 1e21) {
+      return v.toInt().toString();
+    }
+    return v.toString();
   }
 }

@@ -716,7 +716,7 @@ void main() {
       final List<String> lines = _lines(_pageContent(doc));
       expect(lines, contains('4 0 0 4 1 6 cm'));
       expect(lines, contains('1 0 0 -1 0 0 cm'));
-      expect(out, contains('/I1 Do'));
+      expect(out, contains('/I0 Do'));
       expect(out, contains('/Subtype /Image'));
     });
 

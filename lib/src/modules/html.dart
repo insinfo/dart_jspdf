@@ -467,6 +467,9 @@ class HtmlWorker {
             width: pageWidth, height: pageHeight, k: 1, margin: options.margin);
     state.pageSize = pageSize;
 
+    // In html.js `width` only matters with `windowWidth` (it sets the
+    // html2canvas scale); the textual renderer also uses it alone as the
+    // text width, which is what the caller asked for.
     final double usableWidth = options.width ?? pageSize.inner.width;
     final double left = options.x + options.margin[3];
     final double top = options.y + options.margin[0];
@@ -523,18 +526,8 @@ class HtmlWorker {
     final dynamic doc = targetPdf;
     final Context2D ctx = doc.context2d as Context2D;
 
-    final Html2CanvasOptions base =
-        options.html2canvas ?? jsPdfDefaultHtml2CanvasOptions;
-    final double? windowHeight =
-        base.windowHeight == null || base.windowHeight == 0
-            ? container.height
-            : base.windowHeight;
-    final Html2CanvasOptions h2c = base.copyWith(
-      scale: base.scale ?? options.scale,
-      scrollX: base.scrollX ?? options.scrollX ?? 0,
-      scrollY: base.scrollY ?? options.scrollY ?? 0,
-      windowHeight: windowHeight,
-    );
+    final Html2CanvasOptions h2c =
+        html2canvasOptions(containerHeight: container.height);
 
     ctx.autoPaging = options.autoPaging ?? true;
     ctx.posX = options.x;
@@ -556,6 +549,26 @@ class HtmlWorker {
     state.updateProgress(0.5, 'context2d');
     _resultPdf = doc;
     return this;
+  }
+
+  /// Options passed to html2canvas by [toContext2d] (html.js
+  /// `Object.assign({scale, scrollX, scrollY, ...}, opt.html2canvas)`): the
+  /// user-provided `html2canvas` values win, so `width`/`windowWidth` never
+  /// overwrite an explicit `html2canvas.scale`.
+  Html2CanvasOptions html2canvasOptions({double? containerHeight}) {
+    final HtmlToPdfOptions options = state.options;
+    final Html2CanvasOptions base =
+        options.html2canvas ?? jsPdfDefaultHtml2CanvasOptions;
+    final double? windowHeight =
+        base.windowHeight == null || base.windowHeight == 0
+            ? containerHeight
+            : base.windowHeight;
+    return base.copyWith(
+      scale: base.scale ?? options.scale,
+      scrollX: base.scrollX ?? options.scrollX ?? 0,
+      scrollY: base.scrollY ?? options.scrollY ?? 0,
+      windowHeight: windowHeight,
+    );
   }
 
   Future<void> _registerFontFaces(

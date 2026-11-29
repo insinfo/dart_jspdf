@@ -10,6 +10,12 @@ library;
 import '../libs/ttffont.dart';
 import '../pdfname.dart';
 
+/// Formats [value] like JavaScript's `String(number)` (`0`, not `0.0`).
+String _jsNum(num value) =>
+    value == value.truncateToDouble() && value.abs() < 1e15
+        ? value.toInt().toString()
+        : value.toString();
+
 /// Converte texto para representação hexadecimal PDF usando Identity-H.
 ///
 /// [text] é o texto a converter.
@@ -203,7 +209,7 @@ void writeIdentityHFont({
   out('/FontBBox ${PDFObject.convert(metadata.bbox)}');
   out('/Flags ${metadata.flags}');
   out('/StemV ${metadata.stemV}');
-  out('/ItalicAngle ${metadata.italicAngle}');
+  out('/ItalicAngle ${_jsNum(metadata.italicAngle)}');
   out('/Ascent ${metadata.ascender}');
   out('/Descent ${metadata.decender}');
   out('/CapHeight ${metadata.capHeight}');
@@ -284,7 +290,7 @@ void writeWinAnsiFFont({
   out('/Flags 96');
   out('/FontBBox ${PDFObject.convert(metadata.bbox)}');
   out('/FontName /${toPDFName(font.fontName)}');
-  out('/ItalicAngle ${metadata.italicAngle}');
+  out('/ItalicAngle ${_jsNum(metadata.italicAngle)}');
   out('/Ascent ${metadata.ascender}');
   out('>>');
   out('endobj');

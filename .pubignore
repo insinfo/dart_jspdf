@@ -12,3 +12,4 @@ referencias/
 # Internal development material.
 tool/
 test/assets/webp/generate_fixtures.py
+test/upstream/

@@ -83,8 +83,19 @@ class PdfSecurity {
     return (String data) => rc4(key, data);
   }
 
+  /// The encryption dictionary, one entry per line as jsPDF's
+  /// `putEncryptionDict` writes it.
   String encryptionDictionary(int objectId) {
-    return '<</Filter /Standard /V $v /R $r /O <${toHexString(o)}> /U <${toHexString(u)}> /P $p>>';
+    return <String>[
+      '<<',
+      '/Filter /Standard',
+      '/V $v',
+      '/R $r',
+      '/U <${toHexString(u)}>',
+      '/O <${toHexString(o)}>',
+      '/P $p',
+      '>>',
+    ].join('\n');
   }
 }
 

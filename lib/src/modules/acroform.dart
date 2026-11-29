@@ -2,7 +2,7 @@
 ///
 /// Suporta campos de texto, senha, caixas de lista/combinação, botões
 /// (push, radio, checkbox), fluxos de aparência (`/AP`) e o dicionário
-/// `/AcroForm` do catálogo (com `/Fields`, `/DA`, `/DR` e
+/// `/AcroForm` do catálogo (com `/Fields` e, opcionalmente, `/DA` e
 /// `/NeedAppearances`).
 ///
 /// Portado de modules/acroform.js do jsPDF.
@@ -11,12 +11,6 @@
 /// - todo o estado é por documento (`JsPdf.pluginData`), nunca global;
 /// - `output()` pode ser chamado várias vezes: números de objetos são
 ///   reatribuídos a cada montagem;
-/// - `/Fields` lista apenas campos de nível superior (os filhos de um grupo
-///   de rádio são referenciados por `/Kids` do pai);
-/// - campos de texto também recebem `/DA` (obrigatório para texto variável
-///   segundo a ISO 32000-1, 12.7.3.3);
-/// - o dicionário `/AcroForm` recebe `/DR` com as fontes usadas pelos
-///   campos e um `/DA` padrão;
 /// - campos de senha mascaram o valor no fluxo de aparência;
 /// - opções de rádio criadas por [AcroFormRadioButton.createOption] já
 ///   nascem com a aparência nomeada pela opção.
@@ -238,7 +232,8 @@ abstract class AcroFormPdfObject {
   String? get stream => null;
 
   /// Cifrador das strings deste objeto.
-  AcroFormEncryptor get encryptor => _encryptorFor(scope, objId);
+  AcroFormEncryptor get encryptor =>
+      scope == null ? _identity : _encryptorFor(scope, objId);
 
   /// Lista ordenada de pares chave/valor do dicionário do objeto.
   List<Map<String, String>> getKeyValueListForStream();
@@ -317,14 +312,14 @@ class AcroFormDictionary extends AcroFormPdfObject {
   /// Campos com filhos (`Kids` do JS): `null` quando não há campos.
   List<AcroFormField>? get kids => _fields.isEmpty ? null : _fields;
 
-  /// Aparência padrão (`/DA`) bruta. Quando `null`, usa
-  /// `/<helvetica> 0 Tf 0 g`. Use string vazia para omitir.
+  /// Default appearance (`/DA`). When `null`, `/<helvetica> 0 Tf 0 g` is
+  /// used. Use an empty string to omit it.
   String? defaultAppearance;
 
-  /// Valor de `/NeedAppearances`; `null` omite a chave.
+  /// Valor de `/NeedAppearances`; `null` (padrão) omite a chave.
   bool? needAppearances;
 
-  /// Chaves de fontes extras a incluir em `/DR /Font`.
+  /// Extra font keys to list in `/DR /Font`.
   final Set<String> extraResourceFonts = <String>{};
 
   /// String PDF de `/DA` (cifrada), ou `null`.
@@ -344,7 +339,7 @@ class AcroFormDictionary extends AcroFormPdfObject {
     return '/${_resolveFont(doc, 'helvetica', 'normal').key} 0 Tf 0 g';
   }
 
-  /// Fontes (`chave → objeto`) para `/DR`.
+  /// Fonts (`key → object number`) listed in `/DR`.
   Map<String, int> resourceFonts() {
     final JsPdf? doc = scope;
     final Map<String, int> result = <String, int>{};
@@ -368,6 +363,12 @@ class AcroFormDictionary extends AcroFormPdfObject {
     return result;
   }
 
+  /// `/Fields` (root fields only, as required by the PDF specification),
+  /// the default `/DA` and the `/DR` fonts.
+  ///
+  /// jsPDF differs on purpose here: it also lists the radio options (kids)
+  /// in `/Fields` and writes neither `/DA` nor `/DR`, which leaves variable
+  /// text fields without the default appearance the specification requires.
   @override
   List<Map<String, String>> getKeyValueListForStream() {
     final List<Map<String, String>> list = <Map<String, String>>[];
@@ -560,11 +561,22 @@ class AcroFormField extends AcroFormPdfObject {
   set defaultAppearance(String value) => _da = value;
 
   /// `/DA` como string PDF, ou `null` para filhos de rádio.
+  ///
+  /// Unlike jsPDF, text fields keep their `/DA`: the PDF specification
+  /// requires it for variable text fields.
   String? get pdfDA {
     if (_da.isEmpty || this is AcroFormChildClass) {
       return null;
     }
     return AcroFormUtils.toPdfString(_da, encryptor);
+  }
+
+  Set<String> _usedFontKeys() {
+    final JsPdf? doc = scope;
+    if (doc == null) {
+      return <String>{};
+    }
+    return <String>{_resolveFont(doc, fontName, fontStyle).key};
   }
 
   // --- Values --------------------------------------------------------------------
@@ -573,8 +585,10 @@ class AcroFormField extends AcroFormPdfObject {
     if (_isButton) {
       return value;
     }
-    if (value.startsWith('(') && value.endsWith(')') && value.length >= 2) {
-      return AcroFormUtils.pdfUnescape(value.substring(1, value.length - 1));
+    if (value.startsWith('(')) {
+      // Como no jsPDF: `value.substr(1, value.length - 2)`.
+      return AcroFormUtils.pdfUnescape(
+          value.substring(1, math.max(1, value.length - 1)));
     }
     return AcroFormUtils.pdfUnescape(value);
   }
@@ -678,25 +692,21 @@ class AcroFormField extends AcroFormPdfObject {
     }
   }
 
-  set textAlign(String value) {
+  ///
+  /// Como no jsPDF, também aceita os códigos numéricos 0, 1 e 2.
+  set textAlign(Object value) {
     switch (value) {
       case 'right':
+      case 2:
         _q = 2;
         break;
       case 'center':
+      case 1:
         _q = 1;
         break;
       default:
         _q = 0;
     }
-  }
-
-  Set<String> _usedFontKeys() {
-    final JsPdf? doc = scope;
-    if (doc == null) {
-      return <String>{};
-    }
-    return <String>{_resolveFont(doc, fontName, fontStyle).key};
   }
 
   @override
@@ -873,6 +883,10 @@ mixin _AcroFormMkAs on AcroFormField {
 
   /// `/AS` em forma PDF (ex.: `/On`), ou `null`.
   String? get pdfAS => _as;
+
+  /// Define `/AS` (`AS` do jsPDF): um `/` inicial é removido e o nome é
+  /// escapado.
+  set pdfAS(String? value) => appearanceState = value;
 
   /// Estado de aparência (sem `/`).
   String? get appearanceState => _as?.substring(1);
@@ -1197,7 +1211,7 @@ class AcroFormCheckBoxAppearance extends AcroFormAppearanceType {
       '0 0 ${_fixed(AcroFormAppearance.getWidth(field), 2)} '
           '${_fixed(AcroFormAppearance.getHeight(field), 2)} re',
       'f',
-      '/Tx BMC',
+      'BMC',
       'q',
       '0 0 1 rg',
       '/$fontKey ${_fixed(calcRes.fontSize, 2)} Tf $encodedColor',
@@ -1880,8 +1894,14 @@ _AcroFormState _initialize(JsPdf doc) {
   doc.events.subscribe('buildDocument', (List<dynamic> _) {
     _onBuildDocument(doc, state);
   });
-  doc.events.subscribe('postPutResources', (List<dynamic> _) {
+  // Como no jsPDF, os campos são escritos logo após as páginas.
+  doc.events.subscribe('postPutPages', (List<dynamic> _) {
     _writeFields(doc, state);
+  });
+  doc.events.subscribe('postPutResources', (List<dynamic> _) {
+    if (state.root.hasObjId) {
+      state.root.putStream();
+    }
   });
   doc.events.subscribe('putCatalog', (List<dynamic> _) {
     doc.internal.out('/AcroForm ${state.root.objId} 0 R');
@@ -1921,7 +1941,8 @@ void _onBuildDocument(JsPdf doc, _AcroFormState state) {
     pages[pageNumber]!.annotations.add(<String, dynamic>{
       'type': _annotationType,
       'object': field,
-      'pdf': () => field.hasAnnotation ? '${field.objId} 0 R' : '',
+      // annotations.js: `" " + anno.object.objId + " 0 R "`.
+      'pdf': () => field.hasAnnotation ? ' ${field.objId} 0 R ' : '',
     });
   }
 
@@ -1936,7 +1957,14 @@ void _onBuildDocument(JsPdf doc, _AcroFormState state) {
 /// Escreve `/AcroForm`, os campos e os XObjects de aparência.
 void _writeFields(JsPdf doc, _AcroFormState state) {
   final PdfDocumentBuilder internal = doc.internal;
-  state.root.putStream();
+  // The /AcroForm object number is reserved here, where jsPDF writes it, so
+  // the object numbering matches jsPDF; its content is written after the
+  // resources (see _initialize) because /DR needs the font object numbers.
+  // Writing /Fields reserves the field numbers in list order, as in jsPDF.
+  state.root.objId;
+  for (final AcroFormField field in state.root.fields) {
+    field.objId;
+  }
 
   for (final AcroFormField field in state.root.fields) {
     field.defaultAppearance =

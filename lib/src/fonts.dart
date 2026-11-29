@@ -102,21 +102,27 @@ class PdfFont {
 ///
 /// Portado de combineFontStyleAndFontWeight do jsPDF.
 String combineFontStyleAndFontWeight(String fontStyle, dynamic fontWeight) {
+  // JS loose equality: `"400" == 400` is true.
+  bool weightIs(int value) =>
+      fontWeight == value ||
+      (fontWeight is String && num.tryParse(fontWeight.trim()) == value);
+
   if ((fontStyle == 'bold' && fontWeight == 'normal') ||
-      (fontStyle == 'bold' && fontWeight == 400) ||
+      (fontStyle == 'bold' && weightIs(400)) ||
       (fontStyle == 'normal' && fontWeight == 'italic') ||
       (fontStyle == 'bold' && fontWeight == 'italic')) {
     throw ArgumentError('Invalid Combination of fontweight and fontstyle');
   }
 
-  if (fontWeight != null) {
-    if ((fontWeight == 400 || fontWeight == 'normal')) {
+  // JS `if (fontWeight)`: null, 0 and '' are falsy.
+  if (fontWeight != null && fontWeight != 0 && fontWeight != '') {
+    if ((weightIs(400) || fontWeight == 'normal')) {
       fontStyle = fontStyle == 'italic' ? 'italic' : 'normal';
-    } else if ((fontWeight == 700 || fontWeight == 'bold') &&
+    } else if ((weightIs(700) || fontWeight == 'bold') &&
         fontStyle == 'normal') {
       fontStyle = 'bold';
     } else {
-      fontStyle = '${fontWeight == 700 ? "bold" : fontWeight}$fontStyle';
+      fontStyle = '${weightIs(700) ? "bold" : fontWeight}$fontStyle';
     }
   }
 

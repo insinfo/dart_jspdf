@@ -117,7 +117,7 @@ void main() {
       final output = pdf.output() as String;
       expect(output, contains('/Subtype /Image'));
       expect(output, contains('/Filter /DCTDecode'));
-      expect(output, contains('/I1 Do'));
+      expect(output, contains('/I0 Do'));
     });
 
     test('drawImage com 9 argumentos aplica clipping de crop', () {
@@ -128,7 +128,7 @@ void main() {
 
       final output = pdf.output() as String;
       expect(output, contains('re W n'));
-      expect(output, contains('/I1 Do'));
+      expect(output, contains('/I0 Do'));
     });
   });
 
@@ -181,10 +181,10 @@ void main() {
 
       final output = pdf.output() as String;
       expect(output, contains('/XObject <<'));
-      expect(output, contains('/I1 '));
+      expect(output, contains('/I0 '));
       expect(output, contains('/Width 200'));
       expect(output, contains('/Height 100'));
-      expect(output, contains('/I1 Do'));
+      expect(output, contains('/I0 Do'));
     });
 
     test('compress true aplica FlateDecode no stream da página', () {
@@ -198,6 +198,8 @@ void main() {
   });
 }
 
+// SOI + JFIF APP0 (jsPDF only recognizes JPEGs by the JFIF/Exif/RAW
+// signatures) + SOF0 header.
 Uint8List _minimalJpeg() {
   return Uint8List.fromList(<int>[
     0xFF,
@@ -205,7 +207,18 @@ Uint8List _minimalJpeg() {
     0xFF,
     0xE0,
     0x00,
-    0x02,
+    0x10,
+    ...'JFIF'.codeUnits,
+    0x00,
+    0x01,
+    0x01,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
     0xFF,
     0xC0,
     0x00,

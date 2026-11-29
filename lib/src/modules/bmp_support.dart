@@ -18,7 +18,7 @@ import '../libs/bmp_decoder.dart';
 /// Processes BMP image bytes and returns a [PdfImage] for PDF embedding.
 ///
 /// [imageData] — raw BMP file bytes.
-/// [index] — 1-based image index in the document.
+/// [index] — 0-based image index in the document.
 /// [alias] — optional cache alias.
 PdfImage processBMP(Uint8List imageData, int index, [String? alias]) {
   final BmpDecoder reader = BmpDecoder(imageData);

@@ -74,15 +74,18 @@ void main() {
     root.elements.add(p);
 
     final String ops = await render(root);
-    expect(ops, contains('1 0 0 rg'), reason: 'red background');
-    expect(ops, contains('0 0 1 rg'), reason: 'blue top border');
-    expect(ops, contains('200 839.89 l'), reason: 'border is 2pt high');
+    // Context2D writes colors and coordinates like jsPDF (default float
+    // precision 16).
+    expect(ops, contains('1. 0. 0. rg'), reason: 'red background');
+    expect(ops, contains('0. 0. 1. rg'), reason: 'blue top border');
+    expect(ops, contains('200. 839.8899999999999864 l'),
+        reason: 'border is 2pt high');
     expect(ops, contains('(Hello) Tj'));
     expect(ops, matches(RegExp(r'0\.? 0\.502 0\.? rg')), reason: 'green text');
     // Underline: 1px rect at the baseline (10 + 0.9 * 16 = 24.4 -> 24).
-    expect(ops, contains('10 817.89 m'));
+    expect(ops, contains('10. 817.8899999999999864 m'));
     // Painting order: background before text.
-    expect(ops.indexOf('1 0 0 rg'), lessThan(ops.indexOf('(Hello) Tj')));
+    expect(ops.indexOf('1. 0. 0. rg'), lessThan(ops.indexOf('(Hello) Tj')));
   });
 
   test('applies scale and translation like html2canvas', () async {
@@ -93,8 +96,8 @@ void main() {
         options: const RenderConfigurations(
             scale: 0.5, x: 100, y: 50, width: 200, height: 100));
     // (100,50)-(300,150) -> translate(-100,-50) -> scale 0.5 -> (0,0)-(100,50)
-    expect(ops, contains('0 841.89 m'));
-    expect(ops, contains('100 791.89 l'));
+    expect(ops, contains('0. 841.8899999999999864 m'));
+    expect(ops, contains('100. 791.8899999999999864 l'));
   });
 
   test('stacking order follows z-index', () async {
@@ -125,9 +128,9 @@ void main() {
     expect(stack.negativeZIndex.length, 1);
 
     final String ops = await render(root);
-    final int red = ops.indexOf('1 0 0 rg');
-    final int green = ops.indexOf('0 1 0 rg');
-    final int blue = ops.indexOf('0 0 1 rg');
+    final int red = ops.indexOf('1. 0. 0. rg');
+    final int green = ops.indexOf('0. 1. 0. rg');
+    final int blue = ops.indexOf('0. 0. 1. rg');
     expect(red, greaterThanOrEqualTo(0));
     expect(red, lessThan(green));
     expect(green, lessThan(blue));
@@ -193,11 +196,11 @@ void main() {
       'border-left-color': 'rgb(0, 0, 255)',
     }, const Bounds(0, 0, 200, 100));
     final String ops = await render(root);
-    expect(ops, contains('1 0 0 RG'));
-    expect(ops, matches(RegExp(r'\[\d+(\.\d+)? \d+(\.\d+)?\] 0 d')),
+    expect(ops, contains('1. 0. 0. RG'));
+    expect(ops, matches(RegExp(r'\[\d+\.\d* \d+\.\d*\] [\d.]+ d')),
         reason: 'dash pattern');
     expect(ops, contains('1 J'), reason: 'dotted uses round caps');
-    expect(ops, contains('0 0 1 rg'), reason: 'double border filled');
+    expect(ops, contains('0. 0. 1. rg'), reason: 'double border filled');
   });
 
   test('linear gradient background', () async {
@@ -259,9 +262,9 @@ void main() {
         type: 'password',
         value: inputDisplayValue(type: 'password', value: 'abc')));
     final String ops = await render(root);
-    expect(ops, contains('0.1647 0.1647 0.1647 rg'),
-        reason: 'check mark color');
-    expect(ops, contains('0.8706 0.8706 0.8706 rg'), reason: 'checkbox bg');
+    // jsPDF `setFillColor` precision (2 decimals): 42/255 and 222/255.
+    expect(ops, contains('0.16 0.16 0.16 rg'), reason: 'check mark color');
+    expect(ops, contains('0.87 0.87 0.87 rg'), reason: 'checkbox bg');
     expect(ops, contains('Tj'), reason: 'password bullets');
   });
 

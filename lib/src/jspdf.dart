@@ -28,6 +28,7 @@ import 'modules/xmp_metadata.dart';
 import 'page_formats.dart';
 import 'pattern.dart';
 import 'platform/browser_platform.dart' as browser;
+import 'platform/file_loading.dart' as file_loading;
 import 'pdf_document.dart';
 import 'pdf_security.dart';
 import 'pubsub.dart';
@@ -47,6 +48,11 @@ class JsPdfOptions {
 
   /// Compressão (FlateEncode) dos streams.
   final bool compress;
+
+  /// Stream filters applied to every stream (jsPDF `options.filters`, e.g.
+  /// `['ASCIIHexEncode']`); defaults to `['FlateEncode']` when [compress]
+  /// is `true`, otherwise none.
+  final List<String>? filters;
 
   /// Precisão de posições de elementos.
   final int? precision;
@@ -87,6 +93,7 @@ class JsPdfOptions {
     this.unit = 'mm',
     this.format = 'a4',
     this.compress = false,
+    this.filters,
     this.precision,
     this.floatPrecision = 16,
     this.userUnit = 1.0,
@@ -134,6 +141,36 @@ class PageInfo {
     required this.pageNumber,
     required this.pageContext,
   });
+}
+
+/// Tamanho da página atual em unidades do documento (`internal.pageSize`
+/// do jsPDF; ver [JsPdf.pageSize]).
+class PdfPageSize {
+  final JsPdf _pdf;
+
+  PdfPageSize._(this._pdf);
+
+  /// Largura da página atual.
+  double getWidth() => _pdf.getPageWidth();
+
+  /// Altura da página atual.
+  double getHeight() => _pdf.getPageHeight();
+
+  /// Define a largura da página atual.
+  void setWidth(double value) =>
+      _pdf.setPageWidth(_pdf.internal.currentPage, value);
+
+  /// Define a altura da página atual.
+  void setHeight(double value) =>
+      _pdf.setPageHeight(_pdf.internal.currentPage, value);
+
+  /// Largura da página atual.
+  double get width => getWidth();
+  set width(double value) => setWidth(value);
+
+  /// Altura da página atual.
+  double get height => getHeight();
+  set height(double value) => setHeight(value);
 }
 
 /// Geometria de um form XObject (ver [JsPdf.getFormObject]).
@@ -223,6 +260,9 @@ class _DeferredResourceDictionary {
 /// pdf.save('test.pdf');
 /// ```
 class JsPdf {
+  /// jsPDF `jsPDF.version`.
+  static const String version = jsPdfVersion;
+
   /// Mapeamento de nomes de estilos de terminação/junção de linha para os
   /// códigos PDF (`API.CapJoinStyles` do jsPDF).
   static const Map<Object, int> capJoinStyles = <Object, int>{
@@ -274,7 +314,6 @@ class JsPdf {
   int? _precision;
   late double _scaleFactor;
   late double _userUnit;
-  late bool _compress;
   late bool _putOnlyUsedFonts;
   late bool _r2l;
   late List<String> _hotfixes;
@@ -372,7 +411,6 @@ class JsPdf {
     options ??= const JsPdfOptions();
 
     _userUnit = options.userUnit.abs();
-    _compress = options.compress;
     _putOnlyUsedFonts = options.putOnlyUsedFonts;
     _r2l = options.r2l;
     _hotfixes = List<String>.from(options.hotfixes);
@@ -410,6 +448,8 @@ class JsPdf {
       pdfVersion: _pdfVersion,
       hpf: _hpf,
       compress: options.compress,
+      filters:
+          options.filters == null ? null : List<String>.of(options.filters!),
     );
     _events = PubSub();
     _doc.events = _events;
@@ -442,7 +482,10 @@ class JsPdf {
   // ==========================================================================
 
   String get pdfVersion => _pdfVersion;
-  set pdfVersion(String v) => _pdfVersion = v;
+  set pdfVersion(String v) {
+    _pdfVersion = v;
+    _doc.pdfVersion = v;
+  }
 
   /// Contexto Canvas 2D compatível com o plugin `context2d` do jsPDF.
   Context2D get context2d => _context2d;
@@ -619,6 +662,10 @@ class JsPdf {
 
       _fontmap.putIfAbsent(sf.fontName, () => {});
       _fontmap[sf.fontName]![sf.fontStyle] = key;
+      // Aliases matching the PostScript capitalization (jsPDF addFonts).
+      final List<String> parts = sf.postScriptName.split('-');
+      _fontmap.putIfAbsent(parts[0], () => <String, String>{});
+      _fontmap[parts[0]]![parts.length > 1 ? parts[1] : ''] = key;
 
       keyIndex++;
     }
@@ -753,11 +800,24 @@ class JsPdf {
     String fontName, {
     String fontStyle = 'normal',
     String encoding = 'Identity-H',
+    dynamic fontWeight,
   }) {
-    final String? file = getFileFromVFS(postScriptName);
+    // jsPDF API.addFont: a fontWeight is combined into the style.
+    if (fontWeight != null && fontWeight != 0 && fontWeight != '') {
+      fontStyle = combineFontStyleAndFontWeight(fontStyle, fontWeight);
+    }
+    // jsPDF ttfsupport: a font missing from the vFS is loaded with
+    // loadFile(postScriptName) (guarded by allowFsRead on the VM).
+    final Object? allowFsRead = pluginData['allowFsRead'];
+    final String? file = existsFileInVFS(postScriptName)
+        ? getFileFromVFS(postScriptName)
+        : file_loading.platformLoadFileSync(postScriptName,
+            allowFsRead: allowFsRead is List
+                ? allowFsRead.map((Object? e) => '$e').toList()
+                : null);
     if (file == null) {
       throw ArgumentError(
-        "Font does not exist in vFS, import fonts or remove declaration doc.addFont('$postScriptName').",
+        "Font is not stored as string-data in vFS, import fonts or remove declaration doc.addFont('$postScriptName').",
       );
     }
 
@@ -767,7 +827,9 @@ class JsPdf {
       ..clear()
       ..add(0);
 
-    final String normalizedName = fontName.toLowerCase();
+    // jsPDF keeps the font name as given (getFont() also tries the
+    // lower-cased name); it is written as /FontName and /BaseFont.
+    final String normalizedName = fontName;
     final String key = 'F${_fonts.length + 1}';
     final PdfFont font = PdfFont(
       key: key,
@@ -1010,6 +1072,13 @@ class JsPdf {
   /// Retorna a cor de traçado como `#rrggbb`.
   String getDrawColor() => decodeColorString(_drawColor);
 
+  /// Alias de [setDrawColor] (`setStrokeColor` interno do jsPDF).
+  JsPdf setStrokeColor(dynamic ch1, [dynamic ch2, dynamic ch3, dynamic ch4]) =>
+      setDrawColor(ch1, ch2, ch3, ch4);
+
+  /// Alias de [getDrawColor] (`getStrokeColor` interno do jsPDF).
+  String getStrokeColor() => getDrawColor();
+
   /// Define a cor de preenchimento (cinza, RGB, CMYK ou string de cor).
   JsPdf setFillColor(dynamic ch1, [dynamic ch2, dynamic ch3, dynamic ch4]) {
     _fillColor = encodeColorString(
@@ -1166,7 +1235,11 @@ class JsPdf {
     return this;
   }
 
-  /// Insere um comentário no conteúdo da página atual.
+  /// Inserts a comment into the current page content (jsPDF `comment`).
+  ///
+  /// jsPDF writes `#text`, which is not a PDF comment: `#` is invalid in a
+  /// content stream and strict readers report a syntax error. The port
+  /// writes a real PDF comment (`%text`).
   JsPdf comment(String text) {
     _doc.out('%$text');
     return this;
@@ -1498,6 +1571,9 @@ class JsPdf {
     double y3, [
     String? style,
   ]) {
+    if (<double>[x1, y1, x2, y2, x3, y3].any((double v) => v.isNaN)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.triangle');
+    }
     _checkStyle(style, 'triangle');
     return lines(
       <List<num>>[
@@ -1523,6 +1599,9 @@ class JsPdf {
     double ry, [
     String? style,
   ]) {
+    if (<double>[x, y, w, h, rx, ry].any((double v) => v.isNaN)) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.roundedRect');
+    }
     _checkStyle(style, 'roundedRect');
     final double myArc = 4 / 3 * (math.sqrt2 - 1);
     final double rX = math.min(rx, w * 0.5);
@@ -1565,6 +1644,9 @@ class JsPdf {
 
   /// Desenha um círculo.
   JsPdf circle(double x, double y, double r, [String? style]) {
+    if (x.isNaN || y.isNaN || r.isNaN) {
+      throw ArgumentError('Invalid arguments passed to jsPDF.circle');
+    }
     _checkStyle(style, 'circle');
     return ellipse(x, y, r, r, style);
   }
@@ -1635,6 +1717,9 @@ class JsPdf {
           asNum(sourceWidthArg),
           asNum(sourceHeightArg),
         ]);
+      } else {
+        // addImage(data, format, x, y, w, h, undefined, undefined, 45)
+        rotation = asNum(rotationOrSourceY);
       }
     } else {
       // addImage(data, x, y, w, h, alias, compression, rotation)
@@ -1660,6 +1745,9 @@ class JsPdf {
           asNum(rotationOrSourceY),
           asNum(sourceWidthArg),
         ]);
+      } else {
+        // addImage(data, x, y, w, h, undefined, undefined, 45)
+        rotation = asNum(compressionOrSourceX);
       }
     }
 
@@ -1709,9 +1797,15 @@ class JsPdf {
   /// The result carries `width`, `height`, `colorSpace`,
   /// `bitsPerComponent`, `filter` and `fileType` (`'PNG'`, `'JPEG'`, ...).
   PdfImage getImageProperties(dynamic imageData) {
+    final RgbaImageData? rgba = toRgbaImageData(imageData);
+    if (rgba != null) {
+      return processRGBA(rgba, 0)..fileType = 'RGBA';
+    }
     final Uint8List bytes = _normalizeImageBytes(imageData);
-    final String fileType = getImageFileTypeByImageData(bytes).toUpperCase();
-    return _decodeImage(bytes, fileType, 0, '', PngCompression.none)
+    // jsPDF keeps the case of the detected type (`'GIF89a'`).
+    final String fileType = getImageFileTypeByImageData(bytes);
+    return _decodeImage(
+        bytes, fileType.toUpperCase(), 0, '', PngCompression.none)
       ..fileType = fileType;
   }
 
@@ -1763,7 +1857,7 @@ class JsPdf {
         alias ?? sHashCode(imageData.data).toRadixString(16);
     PdfImage? image = _imagesByAlias[imageAlias];
     if (image == null) {
-      image = processRGBA(imageData, _images.length + 1, imageAlias);
+      image = processRGBA(imageData, _images.length, imageAlias);
       _images.add(image);
       _imagesByAlias[imageAlias] = image;
     }
@@ -2123,9 +2217,27 @@ class JsPdf {
     } else if (!isHex) {
       final int tabWidth = (opts['TabLen'] as int?) ?? 9;
       final String tabReplacement = ' ' * (tabWidth - 1);
+      // jsPDF: flags = {autoencode: true, noBOM: true, ...options.flags};
+      // ESC(s) = pdfEscape(to8bitStream(s, flags)). Only the 12 Latin
+      // standard fonts carry the WinAnsi `encodingBlock`.
+      final Map<String, dynamic> textFlags = <String, dynamic>{
+        'autoencode': true,
+        'noBOM': true,
+        ...?(opts['flags'] as Map<String, dynamic>?),
+      };
+      final Map<dynamic, dynamic>? encoding = ttfFont == null &&
+              activeFont.encoding == 'WinAnsiEncoding' &&
+              getFontWidths(activeFont.postScriptName) != null &&
+              activeFont.postScriptName != 'Symbol' &&
+              activeFont.postScriptName != 'ZapfDingbats'
+          ? encodingBlock
+          : null;
       lines = _processTextByFunction(
         lines,
-        (String value) => pdfEscape(value.split('\t').join(tabReplacement)),
+        (String value) => pdfEscape(to8bitStream(
+            value.split('\t').join(tabReplacement),
+            flags: textFlags,
+            encoding: encoding)),
       );
     }
 
@@ -2434,13 +2546,18 @@ class JsPdf {
 
   /// Retorna largura da página (em unidades do documento).
   double getPageWidth([int? pageNumber]) {
-    final PageContext ctx = _doc.pagesContext[pageNumber ?? _doc.currentPage]!;
+    // jsPDF: `pageNumber || currentPage` (0 means the current page).
+    final int page =
+        (pageNumber == null || pageNumber == 0) ? _doc.currentPage : pageNumber;
+    final PageContext ctx = _doc.pagesContext[page]!;
     return (ctx.mediaBox.topRightX - ctx.mediaBox.bottomLeftX) / _scaleFactor;
   }
 
   /// Retorna altura da página (em unidades do documento).
   double getPageHeight([int? pageNumber]) {
-    final PageContext ctx = _doc.pagesContext[pageNumber ?? _doc.currentPage]!;
+    final int page =
+        (pageNumber == null || pageNumber == 0) ? _doc.currentPage : pageNumber;
+    final PageContext ctx = _doc.pagesContext[page]!;
     return (ctx.mediaBox.topRightY - ctx.mediaBox.bottomLeftY) / _scaleFactor;
   }
 
@@ -2480,13 +2597,113 @@ class JsPdf {
   Map<String, String> getDocumentProperties() =>
       Map<String, String>.from(_documentProperties);
 
-  /// Define zoom e layout de exibição.
-  JsPdf setDisplayMode(dynamic zoom, [String? layout, String? pmode]) {
-    if (zoom is String || zoom is num) {
-      _zoomMode = zoom.toString();
+  /// Retorna a propriedade [key] do documento (`title`, `subject`,
+  /// `author`, `keywords` ou `creator`), como `getDocumentProperty` do
+  /// jsPDF.
+  String getDocumentProperty(String key) {
+    final String? value = _documentProperties[key];
+    if (value == null) {
+      throw ArgumentError(
+          'Invalid argument passed to jsPDF.getDocumentProperty');
     }
-    if (layout != null) _layoutMode = layout;
-    if (pmode != null) _pageMode = pmode;
+    return value;
+  }
+
+  /// Define a propriedade [key] do documento (ver [getDocumentProperty]).
+  JsPdf setDocumentProperty(String key, String value) {
+    if (!_documentProperties.containsKey(key)) {
+      throw ArgumentError(
+          'Invalid arguments passed to jsPDF.setDocumentProperty');
+    }
+    _documentProperties[key] = value;
+    return this;
+  }
+
+  /// Define o zoom inicial (`setZoomMode` do jsPDF): inteiro (`2`),
+  /// porcentagem (`'300%'`), `'fullwidth'`, `'fullheight'`, `'fullpage'`,
+  /// `'original'` ou `null`. Mantém layout e page mode atuais.
+  JsPdf setZoomMode(dynamic zoom) =>
+      setDisplayMode(zoom, _layoutMode, _pageMode);
+
+  /// Zoom inicial definido por [setZoomMode]/[setDisplayMode]: um `int`
+  /// para zooms numéricos (como o `parseInt` do jsPDF), senão a string.
+  Object? getZoomMode() {
+    final String? zoom = _zoomMode;
+    return zoom == null ? null : (int.tryParse(zoom) ?? zoom);
+  }
+
+  /// Define o layout de páginas (`setLayoutMode` do jsPDF).
+  JsPdf setLayoutMode(String? layout) =>
+      setDisplayMode(getZoomMode(), layout, _pageMode);
+
+  /// Layout de páginas atual (ver [setLayoutMode]).
+  String? getLayoutMode() => _layoutMode;
+
+  /// Define o page mode (`setPageMode` do jsPDF).
+  JsPdf setPageMode(String? pmode) =>
+      setDisplayMode(getZoomMode(), _layoutMode, pmode);
+
+  /// Page mode atual (ver [setPageMode]).
+  String? getPageMode() => _pageMode;
+
+  /// Define zoom e layout de exibição.
+  ///
+  /// Como no jsPDF, cada chamada redefine os três valores (`null` volta ao
+  /// padrão) e valores inválidos lançam erro.
+  JsPdf setDisplayMode(dynamic zoom, [String? layout, String? pmode]) {
+    // setZoomMode
+    const List<String> validZoomModes = <String>[
+      'fullwidth',
+      'fullheight',
+      'fullpage',
+      'original',
+    ];
+    final num? zoomNumber = zoom is num
+        ? zoom
+        : (zoom is String ? num.tryParse(zoom.trim()) : null);
+    if (zoom is String &&
+        RegExp(r'^(?:\d+\.\d*|\d*\.\d+|\d+)%$').hasMatch(zoom)) {
+      _zoomMode = zoom;
+    } else if (zoom == null) {
+      // jsPDF: parseInt(null) is NaN, which falls back to fullwidth.
+      _zoomMode = null;
+    } else if (zoomNumber != null && zoomNumber.isFinite) {
+      _zoomMode = zoomNumber.truncate().toString();
+    } else if (validZoomModes.contains(zoom)) {
+      _zoomMode = zoom as String;
+    } else {
+      throw ArgumentError(
+          'zoom must be Integer (e.g. 2), a percentage Value (e.g. 300%) or '
+          'fullwidth, fullheight, fullpage, original. "$zoom" is not '
+          'recognized.');
+    }
+    // setLayoutMode
+    const List<String?> validLayoutModes = <String?>[
+      null,
+      'continuous',
+      'single',
+      'twoleft',
+      'tworight',
+      'two',
+    ];
+    if (!validLayoutModes.contains(layout)) {
+      throw ArgumentError('Layout mode must be one of continuous, single, '
+          'twoleft, tworight. "$layout" is not recognized.');
+    }
+    _layoutMode = layout;
+    // setPageMode
+    const List<String?> validPageModes = <String?>[
+      null,
+      'UseNone',
+      'UseOutlines',
+      'UseThumbs',
+      'FullScreen',
+    ];
+    if (!validPageModes.contains(pmode)) {
+      throw ArgumentError('Page mode must be one of UseNone, UseOutlines, '
+          'UseThumbs, or FullScreen. "$pmode" is not recognized.');
+    }
+    _pageMode = pmode;
     return this;
   }
 
@@ -2764,7 +2981,14 @@ class JsPdf {
   /// - 'blob': retorna Blob
   /// - 'bloburl'/'bloburi': retorna URL do blob
   /// - 'dataurlstring'/'datauristring': retorna data URI
-  dynamic output([String? type]) {
+  ///
+  /// [options] pode ser o nome do arquivo (`String`) ou um mapa com
+  /// `filename` (padrão `generated.pdf`), como no jsPDF.
+  dynamic output([String? type, Object? options]) {
+    final String filename = options is String
+        ? options
+        : (options is Map ? options['filename'] as String? : null) ??
+            'generated.pdf';
     final pdfString = _buildDocument();
 
     switch (type) {
@@ -2781,9 +3005,11 @@ class JsPdf {
       case 'dataurlstring':
         final String encoded =
             base64.encode(Uint8List.view(_getArrayBuffer(pdfString)));
-        return 'data:application/pdf;base64,$encoded';
+        return 'data:application/pdf;filename='
+            '${Uri.encodeComponent(filename)};base64,$encoded';
       default:
-        return pdfString;
+        // jsPDF returns null for unknown output types.
+        return null;
     }
   }
 
@@ -2829,9 +3055,10 @@ class JsPdf {
         <_DeferredResourceDictionary>[];
     _putFonts();
     _putGStates();
-    _putImages();
     _putXObjects();
     _putPatterns(deferred);
+    // jsPDF's addimage plugin writes the images on the `putResources` event.
+    _putImages();
     _events.publish('putResources');
     _putRegisteredResources();
     for (final _DeferredResourceDictionary dictionary in deferred) {
@@ -3113,9 +3340,7 @@ class JsPdf {
         if (outline.createNamedDestinations && namesOid != null) {
           _doc.out('/Names $namesOid 0 R');
         }
-        if (_pageMode == null) {
-          _doc.out('/PageMode /UseOutlines');
-        }
+        // jsPDF leaves "/PageMode /UseOutlines" commented out here.
       }
     });
   }
@@ -3138,56 +3363,101 @@ class JsPdf {
 
   void _putImages() {
     for (final PdfImage image in _images) {
-      if (image.sMask != null) {
-        image.sMaskObjectId = _doc.newObject();
-        _doc.out('<<');
-        _doc.out('/Type /XObject');
-        _doc.out('/Subtype /Image');
-        _doc.out('/Width ${image.width}');
-        _doc.out('/Height ${image.height}');
-        _doc.out('/ColorSpace /DeviceGray');
-        _doc.out('/BitsPerComponent ${image.bitsPerComponent}');
-        if (image.filter != null) {
-          _doc.out('/Filter /${image.filter}');
-          if (image.decodeParameters != null) {
-            _doc.out('/DecodeParms <<${image.decodeParameters}>>');
-          }
-        }
-        _doc.out('/Length ${image.sMask!.length}');
-        _doc.out('>>');
-        _doc.out('stream');
-        _doc.out(_doc.getEncryptor(image.sMaskObjectId)(
-            uint8ArrayToBinaryString(image.sMask!)));
-        _doc.out('endstream');
-        _doc.out('endobj');
-      }
+      _putImage(image);
+    }
+  }
 
-      image.objectId = _doc.newObject();
-      _doc.out('<<');
-      _doc.out('/Type /XObject');
-      _doc.out('/Subtype /Image');
-      _doc.out('/Width ${image.width}');
-      _doc.out('/Height ${image.height}');
-      _doc.out('/ColorSpace ${_imageColorSpace(image)}');
-      _doc.out('/BitsPerComponent ${image.bitsPerComponent}');
-      if (image.filter != null) {
-        _doc.out('/Filter /${image.filter}');
+  /// Port of addimage.js `putImage`: the image XObject, then its soft mask
+  /// and its palette as separate objects.
+  void _putImage(PdfImage image) {
+    image.objectId = _doc.newObject();
+    final bool hasSMask = image.sMask != null;
+    final List<Map<String, String>> keyValues = <Map<String, String>>[
+      <String, String>{'key': 'Type', 'value': '/XObject'},
+      <String, String>{'key': 'Subtype', 'value': '/Image'},
+      <String, String>{'key': 'Width', 'value': '${image.width}'},
+      <String, String>{'key': 'Height', 'value': '${image.height}'},
+    ];
+    if (image.colorSpace == ColorSpaces.indexed && image.palette != null) {
+      // The palette is written right after the image (and its SMask).
+      final int paletteId = image.objectId + (hasSMask ? 2 : 1);
+      keyValues.add(<String, String>{
+        'key': 'ColorSpace',
+        'value': '[/Indexed /DeviceRGB ${image.palette!.length ~/ 3 - 1} '
+            '$paletteId 0 R]',
+      });
+    } else {
+      keyValues.add(<String, String>{
+        'key': 'ColorSpace',
+        'value': '/${image.colorSpace}',
+      });
+      if (image.colorSpace == ColorSpaces.deviceCMYK) {
+        keyValues.add(<String, String>{
+          'key': 'Decode',
+          'value': '[1 0 1 0 1 0 1 0]',
+        });
       }
-      if (image.decodeParameters != null) {
-        _doc.out('/DecodeParms <<${image.decodeParameters}>>');
-      }
-      if (image.transparency != null && image.transparency!.isNotEmpty) {
-        _doc.out('/Mask [${image.transparency!.join(' ')}]');
-      }
-      if (image.sMaskObjectId > 0) {
-        _doc.out('/SMask ${image.sMaskObjectId} 0 R');
-      }
-      _doc.out('/Length ${image.data.length}');
-      _doc.out('>>');
-      _doc.out('stream');
-      _doc.out(_doc
-          .getEncryptor(image.objectId)(uint8ArrayToBinaryString(image.data)));
-      _doc.out('endstream');
+    }
+    keyValues.add(<String, String>{
+      'key': 'BitsPerComponent',
+      'value': '${image.bitsPerComponent}',
+    });
+    if (image.decodeParameters != null) {
+      keyValues.add(<String, String>{
+        'key': 'DecodeParms',
+        'value': '<<${image.decodeParameters}>>',
+      });
+    }
+    if (image.transparency != null && image.transparency!.isNotEmpty) {
+      keyValues.add(<String, String>{
+        'key': 'Mask',
+        'value': '[${image.transparency!.map((int t) => '$t $t ').join()}]',
+      });
+    }
+    if (hasSMask) {
+      image.sMaskObjectId = image.objectId + 1;
+      keyValues.add(<String, String>{
+        'key': 'SMask',
+        'value': '${image.objectId + 1} 0 R',
+      });
+    }
+    _doc.putStream(
+      data: uint8ArrayToBinaryString(image.data),
+      additionalKeyValues: keyValues,
+      alreadyAppliedFilters:
+          image.filter == null ? null : <String>['/${image.filter}'],
+      objectId: image.objectId,
+    );
+    _doc.out('endobj');
+
+    if (hasSMask) {
+      final int sMaskBitsPerComponent =
+          image.sMaskBitsPerComponent ?? image.bitsPerComponent;
+      // jsPDF writes the DecodeParms of the soft mask whenever the image has
+      // a `filter` key, which PNG images always have (even uncompressed:
+      // `/Predictor null`).
+      final bool withDecodeParms =
+          image.filter != null || image.fileType == 'PNG';
+      _putImage(PdfImage(
+        data: image.sMask!,
+        width: image.width,
+        height: image.height,
+        colorSpace: ColorSpaces.deviceGray,
+        bitsPerComponent: sMaskBitsPerComponent,
+        filter: image.filter,
+        decodeParameters: withDecodeParms
+            ? '/Predictor ${image.predictor} /Colors 1 /BitsPerComponent '
+                '$sMaskBitsPerComponent /Columns ${image.width}'
+            : null,
+      ));
+    }
+
+    if (image.colorSpace == ColorSpaces.indexed && image.palette != null) {
+      final int paletteId = _doc.newObject();
+      _doc.putStream(
+        data: uint8ArrayToBinaryString(image.palette!),
+        objectId: paletteId,
+      );
       _doc.out('endobj');
     }
   }
@@ -3201,7 +3471,7 @@ class JsPdf {
       if (ttfFont != null) {
         final FontPutData fontData = FontPutData(
           metadata: ttfFont,
-          fontName: font.postScriptName,
+          fontName: font.fontName,
           encoding: font.encoding ?? 'Identity-H',
         );
         if (fontData.encoding == 'Identity-H') {
@@ -3248,35 +3518,52 @@ class JsPdf {
       if (font.encoding != null) {
         _doc.out('/Encoding /${font.encoding}');
       }
+      _doc.out('/FirstChar 32');
+      _doc.out('/LastChar 255');
       _doc.out('>>');
       _doc.out('endobj');
     }
   }
 
+  /// Port of addimage.js `processImageData`.
   PdfImage _processImage(dynamic imageData,
       {String? format, String? alias, String? compression}) {
-    final Uint8List bytes = _normalizeImageBytes(imageData);
-    final String imageAlias = alias ?? sHashCode(bytes).toRadixString(16);
+    // jsPDF: the detected file type wins over the given format, which is
+    // only the fallback (`getImageFileTypeByImageData(imageData, format)`).
+    final RgbaImageData? rgba = toRgbaImageData(imageData);
+    final Uint8List? bytes =
+        rgba == null ? _normalizeImageBytes(imageData) : null;
+    final String imageType = rgba != null
+        ? 'RGBA'
+        : getImageFileTypeByImageData(bytes!, format).toUpperCase();
+
+    // jsPDF hashes the binary string of string input, and the typed array
+    // otherwise.
+    final String imageAlias = alias != null && alias.isNotEmpty
+        ? alias
+        : '${rgba != null ? sHashCode(rgba.data) : imageData is String ? sHashCode(uint8ArrayToBinaryString(bytes!)) : sHashCode(bytes)}';
     final PdfImage? cached = _imagesByAlias[imageAlias];
     if (cached != null) {
       return cached;
     }
 
-    final String imageType =
-        (format ?? getImageFileTypeByImageData(bytes)).toUpperCase();
-    final PdfImage image = _decodeImage(bytes, imageType, _images.length + 1,
-        imageAlias, _resolveImageCompression(compression));
+    final PdfImage image = rgba != null
+        ? processRGBA(rgba, _images.length, imageAlias)
+        : _decodeImage(bytes!, imageType, _images.length, imageAlias,
+            _resolveImageCompression(compression));
     _images.add(image);
     _imagesByAlias[imageAlias] = image;
     return image;
   }
 
-  /// jsPDF `checkCompressValue`: an explicit value wins, otherwise the
-  /// document's `compress` flag decides.
+  /// jsPDF `addImage` + `checkCompressValue`: without an explicit value,
+  /// `'SLOW'` when the document filters include `FlateEncode` (`compress:
+  /// true`), else `'NONE'`; unknown values are `'NONE'`.
   PngCompression _resolveImageCompression(String? compression) {
-    switch (compression?.toUpperCase()) {
-      case 'NONE':
-        return PngCompression.none;
+    final String value = compression == null
+        ? (_doc.filters.contains('FlateEncode') ? 'SLOW' : 'NONE')
+        : compression.toUpperCase();
+    switch (value) {
       case 'FAST':
         return PngCompression.fast;
       case 'MEDIUM':
@@ -3284,7 +3571,7 @@ class JsPdf {
       case 'SLOW':
         return PngCompression.slow;
     }
-    return _compress ? PngCompression.fast : PngCompression.none;
+    return PngCompression.none;
   }
 
   PdfImage _decodeImage(Uint8List bytes, String imageType, int index,
@@ -3327,7 +3614,11 @@ class JsPdf {
             result.palette == null ? null : Uint8List.fromList(result.palette!),
         transparency: result.mask,
         alias: imageAlias,
-      )..index = result.index;
+      )
+        ..index = result.index
+        ..predictor = result.predictor
+        ..sMaskBitsPerComponent = result.sMaskBitsPerComponent
+        ..fileType = 'PNG';
     } else if (imageType == 'BMP') {
       return processBMP(bytes, index, imageAlias);
     } else if (imageType == 'GIF89A' ||
@@ -3354,15 +3645,20 @@ class JsPdf {
       return Uint8List.view(imageData);
     }
     if (imageData is String) {
-      final String? dataUrlPayload = extractImageFromDataUrl(imageData);
-      if (dataUrlPayload != null) {
-        return base64.decode(dataUrlPayload);
+      // addimage.js processImageData: a binary string of a known type is
+      // used as is; otherwise the (unescaped) string is decoded as a data
+      // URL / base64 with atob.
+      if (getImageFileTypeByImageData(imageData) != 'UNKNOWN') {
+        return binaryStringToUint8Array(imageData);
       }
-      final String compact = imageData.replaceAll(RegExp(r'\s+'), '');
-      if (validateStringAsBase64(compact)) {
-        return base64.decode(compact);
+      final String unescaped = jsUnescape(imageData);
+      final String binary = convertBase64ToBinaryString(unescaped, false);
+      if (binary.isNotEmpty) {
+        return binaryStringToUint8Array(binary);
       }
-      return binaryStringToUint8Array(imageData);
+      // jsPDF would then try loadFile(imageData) (an URL); the Dart port
+      // keeps the data as a binary string.
+      return binaryStringToUint8Array(unescaped);
     }
     throw ArgumentError.value(imageData, 'imageData',
         'Expected Uint8List, ByteBuffer, data URL, base64, or binary string.');
@@ -3439,6 +3735,9 @@ class JsPdf {
       final double cropY = originY + sourceY * cropScaleY * _scaleFactor;
       _doc.out(
           '${_hpf(croppedWidth)} 0 0 ${_hpf(croppedHeight)} ${_hpf(cropX)} ${_hpf(cropY)} cm');
+    } else if (rotation != 0) {
+      // jsPDF writes the scale of a rotated image with a literal "0 0".
+      _doc.out('${_hpf(scaledWidth)} 0 0 ${_hpf(scaledHeight)} 0 0 cm');
     } else {
       _doc.out(
           '${_hpf(scaledWidth)} 0 0 ${_hpf(scaledHeight)} ${_hpf(originX)} ${_hpf(originY)} cm');
@@ -3447,18 +3746,11 @@ class JsPdf {
     _doc.out('Q');
   }
 
-  String _imageColorSpace(PdfImage image) {
-    if (image.colorSpace == ColorSpaces.indexed && image.palette != null) {
-      final int maxIndex = (image.palette!.length ~/ 3) - 1;
-      final String paletteHex = image.palette!
-          .map((int value) => value.toRadixString(16).padLeft(2, '0'))
-          .join();
-      return '[/Indexed /DeviceRGB $maxIndex <$paletteHex>]';
-    }
-    return '/${image.colorSpace}';
-  }
-
   Object _getBlob(String data) => browser.createPdfBlob(_getArrayBuffer(data));
+
+  /// Converte uma string binária (um byte por caractere) em `ByteBuffer`
+  /// (`getArrayBuffer` interno do jsPDF).
+  ByteBuffer getArrayBuffer(String data) => _getArrayBuffer(data);
 
   List<int> _decodeFontFile(String file) {
     if (file.length >= 4 &&
@@ -3600,6 +3892,13 @@ class JsPdf {
 
   /// Acesso interno para os módulos.
   PdfDocumentBuilder get internal => _doc;
+
+  /// Filtros aplicados aos streams (`getFilters` do jsPDF): as opções
+  /// `filters`, ou `['FlateEncode']` com `compress: true`.
+  List<String> getFilters() => _doc.filters;
+
+  /// Tamanho da página atual (`internal.pageSize` do jsPDF).
+  PdfPageSize get pageSize => PdfPageSize._(this);
 
   /// Barramento de eventos do documento.
   PubSub get events => _events;

@@ -42,7 +42,9 @@ void main() {
       expect(security.u.length, 32);
       expect(
         security.encryptionDictionary(1),
-        '<</Filter /Standard /V 1 /R 2 /O <${toHexString(security.o)}> /U <${toHexString(security.u)}> /P -44>>',
+        '<<\n/Filter /Standard\n/V 1\n/R 2\n'
+        '/U <${toHexString(security.u)}>\n/O <${toHexString(security.o)}>\n'
+        '/P -44\n>>',
       );
     });
 

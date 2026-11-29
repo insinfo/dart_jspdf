@@ -76,8 +76,9 @@ void main() {
             '<< /Type /Annot /Subtype /Text /P ${pdf.internal.pagesContext[1]!.objId} 0 R >>',
       });
       final String out = pdf.output() as String;
+      // jsPDF writes `/Annots [`, one entry per line, then `]`.
       expect(out,
-          contains('/Annots [<< /Type /Annot /Subtype /Text /P 3 0 R >>]'));
+          contains('/Annots [\n<< /Type /Annot /Subtype /Text /P 3 0 R >>\n]'));
     });
   });
 }

@@ -207,6 +207,25 @@ Version 1.0.0 of this package was a `dart:js` wrapper that required the jsPDF
 JavaScript bundle. 2.0.0 is a rewrite in Dart: remove the `<script>` tags
 and see the migration table in the [CHANGELOG](CHANGELOG.md).
 
+## Differences from jsPDF
+
+The output matches jsPDF's reference PDFs (its test suite is ported to
+`test/upstream/`), except where jsPDF is wrong or lossy:
+
+- BMP, GIF and WebP images are embedded losslessly with their transparency;
+  jsPDF re-encodes them as JPEG and drops the alpha channel.
+- 16-bit PNGs keep the correct byte order of their samples.
+- AcroForm: text fields keep their `/DA`, `/AcroForm` has a default `/DA`
+  and the `/DR` fonts, and `/Fields` lists only root fields, as the PDF
+  specification requires.
+- `comment()` writes a real PDF comment (`%text`), CR bytes in strings are
+  escaped, Unicode document properties are written as UTF-16BE, and
+  `/CapHeight` and internal link offsets are scaled correctly.
+- Context2D keeps fractional font sizes, converts `in`/`cm`/`mm`/`pc`, keeps
+  exact geometry under skew and rotation, and adds gradients, patterns,
+  blurred shadows, alpha and compositing operators that jsPDF ignores.
+- SVG is rendered as vectors (svg2pdf.js), not rasterized with canvg.
+
 ## Platform notes
 
 - `save()`, `output('blob')` and `output('bloburl')` need a browser; on the VM

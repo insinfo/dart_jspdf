@@ -106,7 +106,7 @@ String encodeColorString(ColorOptions options) {
       ch1 = rgbColor.toHex();
     } else if (!RegExp(r'^\d*\.?\d*$').hasMatch(ch1)) {
       throw ArgumentError(
-        'Invalid color "$ch1" passed to encodeColorString.',
+        'Invalid color "$ch1" passed to jsPDF.encodeColorString.',
       );
     }
   }

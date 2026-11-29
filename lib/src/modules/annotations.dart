@@ -336,9 +336,14 @@ extension JsPdfAnnotations on JsPdf {
         break;
       case 'XYZ':
       default:
+        // Numbers formatted as in annotations.js (JS numbers). jsPDF writes
+        // `left` unscaled (a bug outside `unit: 'pt'`); the port scales it
+        // like `top`, which is identical for the default left of 0.
+        String jsNum(double v) =>
+            v == v.truncateToDouble() ? v.toInt().toString() : v.toString();
         line.write(
-          ' /XYZ ${hpf(left * scaleFactor)} '
-          '${hpf(targetHeight - top * scaleFactor)} ${hpf(options.zoom)}]',
+          ' /XYZ ${jsNum(left * scaleFactor)} '
+          '${hpf(targetHeight - top * scaleFactor)} ${jsNum(options.zoom)}]',
         );
         break;
     }

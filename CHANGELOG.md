@@ -69,3 +69,16 @@ Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
 - Annotations and links, outlines (bookmarks), viewer preferences, total
   pages placeholder, tables (`cell`, `table`), auto print, embedded
   JavaScript, XMP metadata, document language, file loading.
+
+### Compatibility with jsPDF
+- The jsPDF test suite (52 spec files) and the html2canvas unit tests are
+  ported to `test/upstream/`. Generated PDFs are compared line by line with
+  jsPDF's reference PDFs; 631 cases pass, 36 are skipped (browser-only APIs,
+  or disabled upstream).
+- The output now follows jsPDF's object order and formatting (images,
+  AcroForm fields, annotations, encryption dictionary, Context2D drawing
+  operators, display mode, number formatting), and the jsPDF API gaps found
+  by the suite are filled (`setZoomMode`/`setLayoutMode`/`setPageMode`,
+  `getDocumentProperty`, `getFilters`, `filters` option, `pageSize`, ...).
+- Where jsPDF is wrong or lossy, the port intentionally differs (see
+  "Differences from jsPDF" in the README).

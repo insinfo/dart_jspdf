@@ -98,8 +98,9 @@ void main() {
         ..globalCompositeOperation = 'multiply'
         ..fillRect(0, 0, 5, 5);
       final String content = pdf.internal.pages[1].join('\n');
-      expect(content, contains('0 0 1 rg'));
-      expect(content, contains('1 0 0 rg'));
+      // Plain operations are written like jsPDF (setters write the colors).
+      expect(content, contains('0. 0. 1. rg'));
+      expect(content, contains('1. 0. 0. rg'));
       expect(content, isNot(contains('C2dX')));
       expect(content, isNot(contains('C2dMk')));
     });
@@ -120,9 +121,10 @@ void main() {
       test('${entry.key} paints ${entry.value.join(', ')}', () {
         final JsPdf pdf = _mdn(entry.key);
         expect(_layers(pdf), entry.value);
-        // The captured content left the page.
+        // The captured content left the page (only its graphics state is
+        // replayed after the composition).
         final String content = pdf.internal.pages[1].join('\n');
-        expect(content, isNot(contains('0 0 1 rg')));
+        expect(content, isNot(contains(' f\n')));
         expect(content, isNot(contains('1 0 0 rg')));
       });
     }
@@ -159,7 +161,7 @@ void main() {
       final String group =
           _object(out, _resourceId(out, 'XObject', layer.group(2)!));
       expect(group, contains('/I true'));
-      expect(group, contains('0 0 1 rg'));
+      expect(group, contains('0. 0. 1. rg'));
       final RegExpMatch screen =
           RegExp(r'q /(C2dBM\d+) gs /(C2dX\d+) Do Q').firstMatch(group)!;
       expect(_object(out, _resourceId(out, 'ExtGState', screen.group(1)!)),
@@ -181,7 +183,10 @@ void main() {
           .allMatches(out)
           .map((RegExpMatch m) => _object(out, int.parse(m.group(1)!)))
           .firstWhere((String body) => body.contains('1 0 0 rg'));
-      expect(source, contains('0 120 m\n55 120 l\n55 20 l\n0 20 l\nh\nW n'));
+      expect(
+          source,
+          contains('0 120 m\n55 120 l\n55 20 l\n0 20 l\n0 120 l\n55 120 l\n'
+              '0 120 l\nW n'));
       expect(source, contains('/GS1 gs'));
       expect(out, contains('/ca 0.5'));
     });
@@ -209,7 +214,8 @@ void main() {
           expect(
               mask,
               contains('1 g\n0 0 120 120 re f\nq\n'
-                  '0 120 m\n55 120 l\n55 20 l\n0 20 l\nh\nW n\n'
+                  '0 120 m\n55 120 l\n55 20 l\n0 20 l\n0 120 l\n55 120 l\n'
+                  '0 120 l\nW n\n'
                   '0 g\n0 0 120 120 re f\nQ'));
         }
       });
@@ -253,7 +259,9 @@ void main() {
         ..globalCompositeOperation = 'source-in'
         ..fillStyle = 'red'
         ..fillRect(10, 10, 20, 20);
-      expect(dropped.internal.pages[1].join('\n'), isNot(contains('rg')));
+      // Only the fill color written by the fillStyle setter remains.
+      expect(dropped.internal.pages[1].join('\n'), isNot(contains('1 0 0 rg')));
+      expect(dropped.internal.pages[1].join('\n'), isNot(contains(' f\n')));
     });
 
     test('plain JsPdf content is captured and its state is replayed', () {
@@ -279,6 +287,25 @@ void main() {
       expect(page.last, 'B');
       // The source form starts with the replayed state (blue fill color).
       expect(_layers(pdf), <String>['D|inverse(D)']);
+    });
+
+    test('clipping paths written on the page are replayed after', () {
+      final JsPdf pdf = _doc();
+      pdf.context2d
+        ..beginPath()
+        ..rect(0, 0, 55, 100)
+        ..clip()
+        ..fillStyle = 'blue'
+        ..fillRect(10, 10, 50, 50)
+        ..globalCompositeOperation = 'destination-out'
+        ..fillRect(20, 20, 10, 10);
+      final List<String> page = pdf.internal.pages[1];
+      expect(page.first, matches(_layer));
+      // The jsPDF clip (`W n` on the page) still clips later content.
+      expect(
+          page.skip(1).join('\n'),
+          contains('0. 120. m\n55. 120. l\n55. 20. l\n0. 20. l\n0. 120. l\n'
+              '55. 120. l\n0. 120. l\nW\nn'));
     });
 
     test('open q levels are balanced in the forms and reopened after', () {
@@ -391,7 +418,7 @@ void main() {
         ..fillStyle = 'red'
         ..fillRect(40, 120, 50, 10);
       // Only page 2 is touched by the source.
-      expect(pdf.internal.pages[1].join('\n'), contains('0 0 1 rg'));
+      expect(pdf.internal.pages[1].join('\n'), contains('0. 0. 1. rg'));
       expect(pdf.internal.pages[2].first, matches(_layer));
       expect(_layers(pdf, 2), <String>['S|alpha(D)']);
     });
@@ -417,12 +444,12 @@ void main() {
       final JsPdf plain = build();
       final String first = plain.output() as String;
       expect(plain.output() as String, first);
-      expect(first, contains('0 0 1 rg'));
+      expect(first, contains('0. 0. 1. rg'));
 
       final String encrypted = build(encrypt: true).output() as String;
       expect(encrypted, contains('/Encrypt'));
       expect(encrypted, contains('/Subtype /Form'));
-      expect(encrypted, isNot(contains('0 0 1 rg')));
+      expect(encrypted, isNot(contains('0. 0. 1. rg')));
       expect(encrypted, isNot(contains('1 0 0 rg')));
     });
 

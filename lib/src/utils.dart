@@ -9,8 +9,10 @@ import 'dart:math';
 /// removendo zeros à direita (ex: "1.50000" → "1.5").
 String roundToPrecision(num number, int precision) {
   if (number.isNaN || precision.isNaN) {
-    throw ArgumentError('Invalid argument passed to roundToPrecision');
+    throw ArgumentError('Invalid argument passed to jsPDF.roundToPrecision');
   }
+  // JS `(-0).toFixed(n)` is "0.00…" while Dart's VM keeps the sign.
+  if (number == 0) number = 0;
   return number.toStringAsFixed(precision).replaceAll(RegExp(r'0+$'), '');
 }
 
@@ -19,14 +21,14 @@ String Function(num) createHpf(dynamic floatPrecision) {
   if (floatPrecision is int) {
     return (num number) {
       if (number.isNaN) {
-        throw ArgumentError('Invalid argument passed to hpf');
+        throw ArgumentError('Invalid argument passed to jsPDF.hpf');
       }
       return roundToPrecision(number, floatPrecision);
     };
   } else if (floatPrecision == 'smart') {
     return (num number) {
       if (number.isNaN) {
-        throw ArgumentError('Invalid argument passed to hpf');
+        throw ArgumentError('Invalid argument passed to jsPDF.hpf');
       }
       if (number > -1 && number < 1) {
         return roundToPrecision(number, 16);
@@ -37,7 +39,7 @@ String Function(num) createHpf(dynamic floatPrecision) {
   } else {
     return (num number) {
       if (number.isNaN) {
-        throw ArgumentError('Invalid argument passed to hpf');
+        throw ArgumentError('Invalid argument passed to jsPDF.hpf');
       }
       return roundToPrecision(number, 16);
     };
@@ -47,7 +49,7 @@ String Function(num) createHpf(dynamic floatPrecision) {
 /// Formata número com 2 casas decimais.
 String f2(num number) {
   if (number.isNaN) {
-    throw ArgumentError('Invalid argument passed to f2');
+    throw ArgumentError('Invalid argument passed to jsPDF.f2');
   }
   return roundToPrecision(number, 2);
 }
@@ -55,7 +57,7 @@ String f2(num number) {
 /// Formata número com 3 casas decimais.
 String f3(num number) {
   if (number.isNaN) {
-    throw ArgumentError('Invalid argument passed to f3');
+    throw ArgumentError('Invalid argument passed to jsPDF.f3');
   }
   return roundToPrecision(number, 3);
 }
@@ -71,6 +73,62 @@ String padd2(dynamic number) {
 String padd2Hex(dynamic hexString) {
   final s = hexString.toString();
   return ('00$s').substring(s.length);
+}
+
+/// Port of jsPDF `to8bitStream(text, flags)`.
+///
+/// When [encoding] (source char code → output char code, e.g. the WinAnsi
+/// `encodingBlock` of the standard fonts) is given and `flags.autoencode` is
+/// true (or `flags.outputEncoding` is a map), characters are re-encoded.
+/// If the result still holds characters above 255, the whole string is
+/// recoded to UCS-2 BE, prefixed by the BOM `FE FF` unless `flags.noBOM`.
+String to8bitStream(String text,
+    {Map<String, dynamic>? flags, Map<dynamic, dynamic>? encoding}) {
+  final Map<String, dynamic> f = flags ?? const <String, dynamic>{};
+  final Object? outputFlag = f['outputEncoding'];
+  bool? isUnicode;
+  if ((f['autoencode'] == true || outputFlag != null) && encoding != null) {
+    final Map<dynamic, dynamic>? output = outputFlag is Map
+        ? outputFlag
+        : (outputFlag == null || outputFlag == 'WinAnsiEncoding'
+            ? encoding
+            : null);
+    if (output != null) {
+      isUnicode = false;
+      final StringBuffer buffer = StringBuffer();
+      for (int i = 0; i < text.length; i++) {
+        final Object? mapped = output[text.codeUnitAt(i)];
+        final int code =
+            mapped is int && mapped != 0 ? mapped : text.codeUnitAt(i);
+        if (code >> 8 != 0) isUnicode = true;
+        buffer.writeCharCode(code);
+      }
+      text = buffer.toString();
+    }
+  }
+  if (isUnicode == null) {
+    for (int i = text.length; i > 0; i--) {
+      if (text.codeUnitAt(i - 1) >> 8 != 0) {
+        isUnicode = true;
+        break;
+      }
+    }
+  }
+  if (isUnicode != true) return text;
+
+  final StringBuffer out = StringBuffer();
+  if (f['noBOM'] != true) {
+    out
+      ..writeCharCode(254)
+      ..writeCharCode(255);
+  }
+  for (int i = 0; i < text.length; i++) {
+    final int ch = text.codeUnitAt(i);
+    out
+      ..writeCharCode(ch >> 8)
+      ..writeCharCode(ch & 0xff);
+  }
+  return out.toString();
 }
 
 /// Escapa caracteres especiais para strings PDF.

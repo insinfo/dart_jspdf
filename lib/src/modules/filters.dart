@@ -183,11 +183,19 @@ class FilterResult {
 ///
 /// Returns a [FilterResult] with the transformed data and the reverse
 /// filter chain string (ready for the PDF stream dictionary `/Filter`).
-FilterResult processDataByFilters(String origData, List<String> filterChain) {
-  String data = origData;
+///
+/// As in jsPDF, [filterChain] may also be a single filter name (`String`)
+/// or `null` (no filters).
+FilterResult processDataByFilters(String? origData, Object? filterChain) {
+  String data = origData ?? '';
   final List<String> reverseChain = [];
+  final List<String> chain = filterChain == null
+      ? const <String>[]
+      : filterChain is String
+          ? <String>[filterChain]
+          : List<String>.from(filterChain as Iterable<dynamic>);
 
-  for (final String filter in filterChain) {
+  for (final String filter in chain) {
     final String f = filter.startsWith('/') ? filter.substring(1) : filter;
     switch (f) {
       case 'ASCII85Decode':
@@ -211,7 +219,7 @@ FilterResult processDataByFilters(String origData, List<String> filterChain) {
         reverseChain.add('/FlateDecode');
         break;
       default:
-        throw ArgumentError('The filter "$filter" is not implemented');
+        throw ArgumentError('The filter: "$filter" is not implemented');
     }
   }
 

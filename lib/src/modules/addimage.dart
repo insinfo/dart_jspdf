@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'rgba_support.dart';
+
 /// Suporte a imagens para o jsPDF portado.
 ///
 /// Fornece detecção de tipo de imagem por magic bytes,
@@ -135,8 +137,12 @@ class PdfImage {
   /// ID do objeto SMask, quando há canal alfa separado.
   int sMaskObjectId = -1;
 
-  /// Predictor para compressão.
-  int predictor = 15;
+  /// PNG predictor of the Flate-compressed data (`null` when the PNG was not
+  /// compressed, written as `/Predictor null` in the SMask like jsPDF).
+  int? predictor;
+
+  /// Bits per component of [sMask] (defaults to [bitsPerComponent]).
+  int? sMaskBitsPerComponent;
 
   /// Detected file type (`'PNG'`, `'JPEG'`, ...), set by
   /// `JsPdf.getImageProperties` as in jsPDF.
@@ -157,13 +163,17 @@ class PdfImage {
   });
 }
 
-/// Magic bytes para detecção de tipo de imagem.
+/// Magic bytes para detecção de tipo de imagem (addimage.js
+/// `imageFileTypeHeaders`, same order: the last matching type wins).
 const Map<String, List<List<int?>>> _imageFileTypeHeaders = {
   'PNG': [
     [0x89, 0x50, 0x4e, 0x47],
   ],
+  'TIFF': [
+    [0x4d, 0x4d, 0x00, 0x2a], // Motorola
+    [0x49, 0x49, 0x2a, 0x00], // Intel
+  ],
   'JPEG': [
-    [0xff, 0xd8], // JPEG SOI
     [0xff, 0xd8, 0xff, 0xe0, null, null, 0x4a, 0x46, 0x49, 0x46, 0x00], // JFIF
     [
       0xff,
@@ -182,6 +192,9 @@ const Map<String, List<List<int?>>> _imageFileTypeHeaders = {
     [0xff, 0xd8, 0xff, 0xdb], // JPEG RAW
     [0xff, 0xd8, 0xff, 0xee], // EXIF RAW
   ],
+  'JPEG2000': [
+    [0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20],
+  ],
   'GIF87a': [
     [0x47, 0x49, 0x46, 0x38, 0x37, 0x61],
   ],
@@ -192,33 +205,42 @@ const Map<String, List<List<int?>>> _imageFileTypeHeaders = {
     [0x52, 0x49, 0x46, 0x46, null, null, null, null, 0x57, 0x45, 0x42, 0x50],
   ],
   'BMP': [
-    [0x42, 0x4d],
-  ],
-  'TIFF': [
-    [0x4d, 0x4d, 0x00, 0x2a], // Motorola
-    [0x49, 0x49, 0x2a, 0x00], // Intel
+    [0x42, 0x4d], // BM - Windows 3.1x, 95, NT, ...
+    [0x42, 0x41], // BA - OS/2 struct bitmap array
+    [0x43, 0x49], // CI - OS/2 struct color icon
+    [0x43, 0x50], // CP - OS/2 const color pointer
+    [0x49, 0x43], // IC - OS/2 struct icon
+    [0x50, 0x54], // PT - OS/2 pointer
   ],
 };
 
-/// Detecta o tipo de imagem pelos magic bytes.
+/// Detecta o tipo de imagem pelos magic bytes (jsPDF
+/// `getImageFileTypeByImageData`).
 ///
-/// Retorna o tipo (ex: 'JPEG', 'PNG') ou 'UNKNOWN' se não reconhecer.
+/// [imageData] is a binary string, a [Uint8List] or RGBA data. Returns the
+/// type (`'JPEG'`, `'PNG'`, `'GIF89a'`, `'RGBA'`, ...), else
+/// [fallbackFormat] (default `'UNKNOWN'`).
 String getImageFileTypeByImageData(
   dynamic imageData, [
-  String fallbackFormat = 'UNKNOWN',
+  String? fallbackFormat,
 ]) {
-  Uint8List bytes;
+  final String fallback = fallbackFormat == null || fallbackFormat.isEmpty
+      ? 'UNKNOWN'
+      : fallbackFormat;
+  if (fallback == 'RGBA' || isRgbaImageData(imageData)) {
+    return 'RGBA';
+  }
 
+  List<int> bytes;
   if (imageData is Uint8List) {
     bytes = imageData;
   } else if (imageData is String) {
-    bytes = Uint8List.fromList(
-      imageData.codeUnits.take(20).toList(),
-    );
+    bytes = imageData.codeUnits.take(20).toList();
   } else {
-    return fallbackFormat;
+    return fallback;
   }
 
+  String result = 'UNKNOWN';
   for (final entry in _imageFileTypeHeaders.entries) {
     for (final schema in entry.value) {
       if (bytes.length < schema.length) continue;
@@ -231,35 +253,170 @@ String getImageFileTypeByImageData(
           break;
         }
       }
-      if (matches) return entry.key;
+      if (matches) {
+        result = entry.key;
+        break;
+      }
     }
   }
 
-  return fallbackFormat;
+  return result == 'UNKNOWN' ? fallback : result;
 }
 
-/// Hash simples para dados de imagem (para cache/alias).
-int sHashCode(dynamic data) {
+/// Whether [imageData] is jsPDF RGBA data: a [RgbaImageData] or a `Map`
+/// with `data` (bytes), `width` and `height` (jsPDF's `{data, width,
+/// height}` object, e.g. from `getImageData`).
+bool isRgbaImageData(dynamic imageData) {
+  if (imageData is RgbaImageData) {
+    return true;
+  }
+  return imageData is Map &&
+      imageData['data'] is List<int> &&
+      imageData['width'] is num &&
+      imageData['height'] is num;
+}
+
+/// Converts jsPDF RGBA data ([RgbaImageData] or `{data, width, height}`)
+/// to [RgbaImageData]; `null` when [imageData] is not RGBA data.
+RgbaImageData? toRgbaImageData(dynamic imageData) {
+  if (imageData is RgbaImageData) {
+    return imageData;
+  }
+  if (!isRgbaImageData(imageData)) {
+    return null;
+  }
+  final Map<dynamic, dynamic> map = imageData as Map<dynamic, dynamic>;
+  final List<int> data = map['data'] as List<int>;
+  return RgbaImageData(
+    data: data is Uint8List ? data : Uint8List.fromList(data),
+    width: (map['width'] as num).toInt(),
+    height: (map['height'] as num).toInt(),
+  );
+}
+
+/// JavaScript `atob` (forgiving-base64 decode, as browsers and Node do):
+/// ASCII whitespace is ignored, padding is optional, and a
+/// [FormatException] is thrown for invalid input. Returns a binary string.
+String atob(String data) {
+  String s = data.replaceAll(RegExp('[\t\n\f\r ]'), '');
+  if (s.length % 4 == 0) {
+    if (s.endsWith('==')) {
+      s = s.substring(0, s.length - 2);
+    } else if (s.endsWith('=')) {
+      s = s.substring(0, s.length - 1);
+    }
+  }
+  if (s.length % 4 == 1 || RegExp('[^A-Za-z0-9+/]').hasMatch(s)) {
+    throw const FormatException(
+        'The string to be decoded is not correctly encoded.');
+  }
+  const String alphabet =
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  final StringBuffer out = StringBuffer();
+  int buffer = 0;
+  int bits = 0;
+  for (int i = 0; i < s.length; i++) {
+    buffer = ((buffer << 6) | alphabet.indexOf(s[i])) & 0xffffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.writeCharCode((buffer >> bits) & 0xff);
+    }
+  }
+  return out.toString();
+}
+
+/// jsPDF `convertBase64ToBinaryString`: decodes a data URL or a base64
+/// string to a binary string.
+///
+/// On invalid input it throws when [throwError] is `true` (default), as in
+/// jsPDF, otherwise it returns `''`. Non-`bool` values of [throwError] count
+/// as `true` (jsPDF's `typeof throwError === "boolean"`).
+String convertBase64ToBinaryString(String? stringData,
+    [Object? throwError = true]) {
+  final bool shouldThrow = throwError is bool ? throwError : true;
+  if (stringData == null) {
+    return '';
+  }
+  final String rawData = extractImageFromDataUrl(stringData) ?? stringData;
+  try {
+    return atob(rawData);
+  } on FormatException catch (e) {
+    if (shouldThrow) {
+      if (!validateStringAsBase64(rawData)) {
+        throw ArgumentError('Supplied Data is not a valid base64-String '
+            'jsPDF.convertBase64ToBinaryString ');
+      }
+      throw ArgumentError(
+          'atob-Error in jsPDF.convertBase64ToBinaryString ${e.message}');
+    }
+  }
+  return '';
+}
+
+/// JavaScript `unescape`: decodes `%XX` and `%uXXXX` escapes.
+String jsUnescape(String value) {
+  if (!value.contains('%')) {
+    return value;
+  }
+  final StringBuffer out = StringBuffer();
+  final RegExp hex = RegExp(r'^[0-9A-Fa-f]+$');
+  int i = 0;
+  while (i < value.length) {
+    final String c = value[i];
+    if (c == '%') {
+      if (i + 6 <= value.length &&
+          value[i + 1] == 'u' &&
+          hex.hasMatch(value.substring(i + 2, i + 6))) {
+        out.writeCharCode(int.parse(value.substring(i + 2, i + 6), radix: 16));
+        i += 6;
+        continue;
+      }
+      if (i + 3 <= value.length &&
+          hex.hasMatch(value.substring(i + 1, i + 3))) {
+        out.writeCharCode(int.parse(value.substring(i + 1, i + 3), radix: 16));
+        i += 3;
+        continue;
+      }
+    }
+    out.write(c);
+    i++;
+  }
+  return out.toString();
+}
+
+/// jsPDF `sHashCode`: Java-style string hash as a signed 32-bit integer
+/// (`0` for `null`). For typed arrays, as in jsPDF, only the first
+/// `byteLength / 2` elements are hashed.
+int sHashCode([dynamic data]) {
   var hash = 0;
   if (data is String) {
     for (var i = 0; i < data.length; i++) {
-      hash = ((hash << 5) - hash + data.codeUnitAt(i)) & 0xFFFFFFFF;
+      hash = ((hash << 5) - hash + data.codeUnitAt(i)).toSigned(32);
     }
   } else if (data is Uint8List) {
-    final len = data.length ~/ 2;
+    // `i < byteLength / 2` in JavaScript (rounds up for odd lengths).
+    final len = (data.length + 1) ~/ 2;
     for (var i = 0; i < len; i++) {
-      hash = ((hash << 5) - hash + data[i]) & 0xFFFFFFFF;
+      hash = ((hash << 5) - hash + data[i]).toSigned(32);
     }
   }
   return hash;
 }
 
 /// Valida se uma string é Base64 válido.
-bool validateStringAsBase64(String possibleBase64) {
-  final s = possibleBase64.trim();
+///
+/// Port of jsPDF `validateStringAsBase64` (`null` is `false`; as in jsPDF
+/// the string is not trimmed).
+bool validateStringAsBase64([String? possibleBase64]) {
+  final s = possibleBase64 ?? '';
   if (s.isEmpty) return false;
   if (s.length % 4 != 0) return false;
   if (!RegExp(r'^[A-Za-z0-9+/]+$').hasMatch(s.substring(0, s.length - 2))) {
+    return false;
+  }
+  if (!RegExp(r'^[A-Za-z0-9/][A-Za-z0-9+/]|[A-Za-z0-9+/]=|==$')
+      .hasMatch(s.substring(s.length - 2))) {
     return false;
   }
   return true;

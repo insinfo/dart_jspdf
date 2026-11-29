@@ -96,7 +96,7 @@ class PdfOutline {
       sb.writeln('/Last ${node.children.last.id} 0 R');
     }
     sb.writeln('/Count ${_countR(node)}');
-    sb.writeln('>>');
+    sb.writeln('>> '); // jsPDF objEnd: ">> \r\n"
     sb.writeln('endobj');
   }
 
@@ -140,7 +140,7 @@ class PdfOutline {
         sb.writeln('/Dest [$objId 0 R /XYZ 0 ${destinationTop(pageNum)} 0]');
       }
 
-      sb.writeln('>>');
+      sb.writeln('>> '); // jsPDF objEnd: ">> \r\n"
       sb.writeln('endobj');
     }
 

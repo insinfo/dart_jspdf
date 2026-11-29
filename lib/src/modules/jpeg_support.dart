@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import '../libs/jpeg_encoder.dart';
 import 'addimage.dart';
 
 /// Plugin de suporte a JPEG para PDF.
@@ -133,4 +134,25 @@ JpegProcessResult? processJpeg({
     index: index,
     alias: alias,
   );
+}
+
+/// Encodes RGBA pixels as a quality-100 JPEG (`new JPEGEncoder(100)`) and
+/// processes it with [processJpeg], like jsPDF's BMP, GIF and WebP plugins
+/// (`processBMP`, `processGIF89A`, `processWEBP`). The alpha channel is
+/// dropped, as in jsPDF.
+PdfImage processRgbaAsJpeg(
+    Uint8List rgba, int width, int height, int index, String? alias) {
+  final Uint8List data =
+      JpegEncoder(100).encode(rgba, width, height, quality: 100);
+  final JpegProcessResult result =
+      processJpeg(data: data, index: index, alias: alias)!;
+  return PdfImage(
+    data: result.data,
+    width: result.width,
+    height: result.height,
+    colorSpace: result.colorSpace,
+    bitsPerComponent: result.bitsPerComponent,
+    filter: result.filter,
+    alias: alias,
+  )..index = index;
 }
