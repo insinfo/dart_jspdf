@@ -145,20 +145,45 @@ const List<_LevelConfig> _levelConfigs = <_LevelConfig>[
   _LevelConfig(4096, 258),
 ];
 
+/// Scratch tables shared by all calls (deflate is synchronous). [_head]
+/// stores positions plus a per-call [_Lz77._base], so entries left by
+/// earlier calls are negative after subtracting the base and read as
+/// "empty", exactly like a freshly cleared table (no per-call allocation or
+/// clearing). [_prev] is only read for positions inserted in the same call.
+final Int32List _head = Int32List(_hashSize);
+final Int32List _prev = Int32List(_windowSize);
+final Uint16List _lits = Uint16List(_maxSymbolsPerBlock);
+final Uint16List _dists = Uint16List(_maxSymbolsPerBlock);
+int _nextBase = 0;
+
 class _Lz77 {
   final Uint8List data;
   final _LevelConfig config;
-  final Int32List head = Int32List(_hashSize)..fillRange(0, _hashSize, -1);
-  final Int32List prev = Int32List(_windowSize);
+  final Int32List head = _head;
+  final Int32List prev = _prev;
 
   /// Symbols of the current block: literal (0..255) or length (>=3 stored as
   /// length + 256 marker) with matching distance in [dists].
-  final Uint16List lits = Uint16List(_maxSymbolsPerBlock);
-  final Uint16List dists = Uint16List(_maxSymbolsPerBlock);
+  final Uint16List lits = _lits;
+  final Uint16List dists = _dists;
   int count = 0;
   int position = 0;
 
-  _Lz77(this.data, this.config);
+  /// Offset added to the positions stored in [head] by this call.
+  final int _base;
+
+  _Lz77(this.data, this.config) : _base = _reserveBase(data.length);
+
+  static int _reserveBase(int length) {
+    // Stored values must stay below 2^31 (Int32List).
+    if (_nextBase + length + _windowSize + 1 > 0x7fffffff) {
+      _head.fillRange(0, _hashSize, 0);
+      _nextBase = 0;
+    }
+    final int base = _nextBase + _windowSize + 1;
+    _nextBase = base + length;
+    return base;
+  }
 
   void resetBlock() => count = 0;
 
@@ -168,8 +193,9 @@ class _Lz77 {
   void _insert(int i) {
     if (i + _minMatch > data.length) return;
     final int h = _hashAt(i);
-    prev[i & _windowMask] = head[h];
-    head[h] = i;
+    final int previous = head[h] - _base; // < 0: empty (earlier call)
+    prev[i & _windowMask] = previous < 0 ? -1 : previous;
+    head[h] = i + _base;
   }
 
   /// Longest match at [i] (returns length; distance in [_matchDist]).
@@ -182,7 +208,8 @@ class _Lz77 {
     int best = prevLength;
     int chain = config.maxChain;
     if (prevLength >= config.niceLength) chain >>= 2;
-    int candidate = head[_hashAt(i)];
+    int candidate = head[_hashAt(i)] - _base;
+    if (candidate < 0) candidate = -1;
     final int limit = i - _windowSize;
     while (candidate >= 0 && candidate > limit && chain-- > 0) {
       if (data[candidate + best] == data[i + best] &&

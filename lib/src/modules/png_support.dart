@@ -384,11 +384,57 @@ PngProcessResult processAlphaPNG(DecodedPng png) {
   final colorBytes = Uint8List(colorByteLen);
   final alphaBytes = Uint8List(alphaByteLen);
 
+  var needSMask = false;
+  if (png.depth == 8 || png.depth == 16) {
+    // Byte-aligned samples (PNGs with alpha are always 8 or 16 bit): copy
+    // the color bytes and the alpha bytes of every pixel directly.
+    final Uint8List data = png.data;
+    final int bytesPerSample = png.depth >> 3;
+    final int colorBytesPerPixel = colorChannels * bytesPerSample;
+    final int pixelBytes = png.channels * bytesPerSample;
+    int src = 0;
+    int c = 0;
+    int a = 0;
+    if (bytesPerSample == 1) {
+      for (int p = 0; p < totalPixels; p++) {
+        for (int k = 0; k < colorBytesPerPixel; k++) {
+          colorBytes[c++] = data[src + k];
+        }
+        final int alpha = data[src + colorBytesPerPixel];
+        if (alpha != 0xff) needSMask = true;
+        alphaBytes[a++] = alpha;
+        src += pixelBytes;
+      }
+    } else {
+      for (int p = 0; p < totalPixels; p++) {
+        for (int k = 0; k < colorBytesPerPixel; k++) {
+          colorBytes[c++] = data[src + k];
+        }
+        final int hi = data[src + colorBytesPerPixel];
+        final int lo = data[src + colorBytesPerPixel + 1];
+        if (hi != 0xff || lo != 0xff) needSMask = true;
+        alphaBytes[a++] = hi;
+        alphaBytes[a++] = lo;
+        src += pixelBytes;
+      }
+    }
+    return PngProcessResult(
+      colorSpace: colorSpace,
+      colorsPerPixel: colorsPerPixel,
+      sMaskBitsPerComponent: needSMask ? png.depth : null,
+      colorBytes: colorBytes,
+      alphaBytes: alphaBytes,
+      needSMask: needSMask,
+      width: png.width,
+      height: png.height,
+      bitsPerComponent: png.depth,
+    );
+  }
+
   final dataView = ByteData.sublistView(png.data);
   final colorView = ByteData.sublistView(colorBytes);
   final alphaView = ByteData.sublistView(alphaBytes);
 
-  var needSMask = false;
   for (var p = 0; p < totalPixels; p++) {
     final pixelStartIndex = p * png.channels;
     for (var s = 0; s < colorChannels; s++) {

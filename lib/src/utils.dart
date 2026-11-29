@@ -13,7 +13,13 @@ String roundToPrecision(num number, int precision) {
   }
   // JS `(-0).toFixed(n)` is "0.00…" while Dart's VM keeps the sign.
   if (number == 0) number = 0;
-  return number.toStringAsFixed(precision).replaceAll(RegExp(r'0+$'), '');
+  // Same as jsPDF's `.replace(/0+$/, '')` (without building a RegExp).
+  final String fixed = number.toStringAsFixed(precision);
+  int end = fixed.length;
+  while (end > 0 && fixed.codeUnitAt(end - 1) == 0x30) {
+    end--;
+  }
+  return end == fixed.length ? fixed : fixed.substring(0, end);
 }
 
 /// High-precision float com precisão fixa.

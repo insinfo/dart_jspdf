@@ -106,260 +106,344 @@ Uint8List zlibEncodeStored(List<int> bytes) {
 }
 
 int adler32(List<int> bytes) {
+  final Uint8List data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
   int a = 1;
   int b = 0;
-  for (final int byte in bytes) {
-    a = (a + byte) % 65521;
-    b = (b + a) % 65521;
+  final int n = data.length;
+  int i = 0;
+  // zlib's NMAX: 5552 bytes can be summed before the modulo without
+  // exceeding 2^32 (and stays far below 2^53 with dart2js).
+  while (i < n) {
+    final int end = i + 5552 < n ? i + 5552 : n;
+    for (; i < end; i++) {
+      a += data[i];
+      b += a;
+    }
+    a %= 65521;
+    b %= 65521;
   }
   return ((b << 16) | a) & 0xffffffff;
 }
 
-Uint8List _inflateRaw(Uint8List bytes) {
-  final _BitReader reader = _BitReader(bytes);
-  final List<int> output = <int>[];
-  bool isFinal = false;
+const FormatException _eofError =
+    FormatException('Unexpected end of DEFLATE stream.');
+const FormatException _badCodeError =
+    FormatException('Invalid DEFLATE Huffman code.');
 
-  while (!isFinal) {
-    isFinal = reader.readBits(1) == 1;
-    final int blockType = reader.readBits(2);
-    switch (blockType) {
-      case 0:
-        _inflateStored(reader, output);
-        break;
-      case 1:
-        _inflateCompressed(
-            reader, output, _fixedLiteralLengthTree, _fixedDistanceTree);
-        break;
-      case 2:
-        final _DynamicTrees trees = _readDynamicTrees(reader);
-        _inflateCompressed(
-            reader, output, trees.literalLengthTree, trees.distanceTree);
-        break;
-      default:
-        throw const FormatException('Invalid DEFLATE block type.');
-    }
-  }
+/// Table-driven inflate (RFC 1951), in the style of zlib/fflate: Huffman
+/// codes are decoded with one lookup indexed by the next bits, the bit
+/// buffer lives in locals (always below 2^31, safe with dart2js) and the
+/// output is a growing [Uint8List].
+Uint8List _inflateRaw(Uint8List bytes) => _Inflater(bytes).run();
 
-  return Uint8List.fromList(output);
+class _Table {
+  /// Entries `(codeLength << 16) | symbol`; 0 marks an unused code.
+  final Int32List entries;
+  final int bits;
+
+  const _Table(this.entries, this.bits);
 }
 
-void _inflateStored(_BitReader reader, List<int> output) {
-  reader.alignToByte();
-  final int length = reader.readByte() | (reader.readByte() << 8);
-  final int invertedLength = reader.readByte() | (reader.readByte() << 8);
-  if ((length ^ 0xffff) != invertedLength) {
-    throw const FormatException('Invalid DEFLATE stored block length.');
+_Table _buildTable(List<int> codeLengths) {
+  int maxBits = 0;
+  for (final int length in codeLengths) {
+    if (length > maxBits) maxBits = length;
   }
-  for (int i = 0; i < length; i++) {
-    output.add(reader.readByte());
+  if (maxBits == 0) {
+    return _Table(Int32List(2), 1);
   }
+  final List<int> blCount = List<int>.filled(maxBits + 1, 0);
+  for (final int length in codeLengths) {
+    if (length > 0) blCount[length]++;
+  }
+  final List<int> nextCode = List<int>.filled(maxBits + 1, 0);
+  int code = 0;
+  for (int bits = 1; bits <= maxBits; bits++) {
+    code = (code + blCount[bits - 1]) << 1;
+    nextCode[bits] = code;
+  }
+  final int size = 1 << maxBits;
+  final Int32List entries = Int32List(size);
+  for (int symbol = 0; symbol < codeLengths.length; symbol++) {
+    final int length = codeLengths[symbol];
+    if (length == 0) continue;
+    final int reversed = _reverseBits(nextCode[length]++, length);
+    final int entry = (length << 16) | symbol;
+    for (int i = reversed; i < size; i += 1 << length) {
+      entries[i] = entry;
+    }
+  }
+  return _Table(entries, maxBits);
 }
 
-void _inflateCompressed(
-  _BitReader reader,
-  List<int> output,
-  _HuffmanTree literalLengthTree,
-  _HuffmanTree distanceTree,
-) {
-  while (true) {
-    final int symbol = literalLengthTree.decode(reader);
-    if (symbol < 256) {
-      output.add(symbol);
-      continue;
-    }
-    if (symbol == 256) {
-      return;
-    }
-    if (symbol > 285) {
-      throw const FormatException('Invalid DEFLATE length symbol.');
-    }
+class _Inflater {
+  final Uint8List _src;
+  int _pos = 0;
+  int _buf = 0;
+  int _cnt = 0;
 
-    final int lengthIndex = symbol - 257;
-    int length = _lengthBases[lengthIndex];
-    final int lengthExtraBits = _lengthExtraBits[lengthIndex];
-    if (lengthExtraBits > 0) {
-      length += reader.readBits(lengthExtraBits);
-    }
+  /// Zero bytes appended past the end of the input (look-ahead only).
+  int _virtual = 0;
+  Uint8List _out;
+  int _len = 0;
 
-    final int distanceSymbol = distanceTree.decode(reader);
-    if (distanceSymbol >= _distanceBases.length) {
-      throw const FormatException('Invalid DEFLATE distance symbol.');
-    }
-    int distance = _distanceBases[distanceSymbol];
-    final int distanceExtraBits = _distanceExtraBits[distanceSymbol];
-    if (distanceExtraBits > 0) {
-      distance += reader.readBits(distanceExtraBits);
-    }
-    if (distance <= 0 || distance > output.length) {
-      throw const FormatException('Invalid DEFLATE backward distance.');
-    }
+  _Inflater(this._src)
+      : _out = Uint8List(_src.length < 1024 ? 4096 : _src.length * 4);
 
-    for (int i = 0; i < length; i++) {
-      output.add(output[output.length - distance]);
+  Uint8List run() {
+    bool isFinal = false;
+    while (!isFinal) {
+      isFinal = _bits(1) == 1;
+      final int blockType = _bits(2);
+      switch (blockType) {
+        case 0:
+          _stored();
+          break;
+        case 1:
+          _codes(_fixedLiteralLengthTable, _fixedDistanceTable);
+          break;
+        case 2:
+          _dynamic();
+          break;
+        default:
+          throw const FormatException('Invalid DEFLATE block type.');
+      }
     }
-  }
-}
-
-_DynamicTrees _readDynamicTrees(_BitReader reader) {
-  final int literalLengthCount = reader.readBits(5) + 257;
-  final int distanceCount = reader.readBits(5) + 1;
-  final int codeLengthCount = reader.readBits(4) + 4;
-  const List<int> codeLengthOrder = <int>[
-    16,
-    17,
-    18,
-    0,
-    8,
-    7,
-    9,
-    6,
-    10,
-    5,
-    11,
-    4,
-    12,
-    3,
-    13,
-    2,
-    14,
-    1,
-    15,
-  ];
-
-  final List<int> codeLengthLengths = List<int>.filled(19, 0);
-  for (int i = 0; i < codeLengthCount; i++) {
-    codeLengthLengths[codeLengthOrder[i]] = reader.readBits(3);
+    return _len == _out.length ? _out : _out.sublist(0, _len);
   }
 
-  final _HuffmanTree codeLengthTree = _HuffmanTree(codeLengthLengths);
-  final int totalLengthCount = literalLengthCount + distanceCount;
-  final List<int> lengths = <int>[];
-
-  while (lengths.length < totalLengthCount) {
-    final int symbol = codeLengthTree.decode(reader);
-    if (symbol <= 15) {
-      lengths.add(symbol);
-    } else if (symbol == 16) {
-      if (lengths.isEmpty) {
-        throw const FormatException('Invalid DEFLATE repeat code.');
+  int _bits(int count) {
+    while (_cnt < count) {
+      if (_pos < _src.length) {
+        _buf |= _src[_pos++] << _cnt;
+      } else {
+        _virtual++;
       }
-      final int repeat = reader.readBits(2) + 3;
-      final int previous = lengths.last;
-      for (int i = 0; i < repeat; i++) {
-        lengths.add(previous);
-      }
-    } else if (symbol == 17) {
-      final int repeat = reader.readBits(3) + 3;
-      for (int i = 0; i < repeat; i++) {
-        lengths.add(0);
-      }
-    } else if (symbol == 18) {
-      final int repeat = reader.readBits(7) + 11;
-      for (int i = 0; i < repeat; i++) {
-        lengths.add(0);
-      }
-    } else {
-      throw const FormatException('Invalid DEFLATE code length symbol.');
+      _cnt += 8;
     }
-  }
-
-  final List<int> literalLengthLengths = lengths.sublist(0, literalLengthCount);
-  final List<int> distanceLengths =
-      lengths.sublist(literalLengthCount, totalLengthCount);
-  return _DynamicTrees(
-    _HuffmanTree(literalLengthLengths),
-    _HuffmanTree(distanceLengths),
-  );
-}
-
-class _DynamicTrees {
-  final _HuffmanTree literalLengthTree;
-  final _HuffmanTree distanceTree;
-
-  const _DynamicTrees(this.literalLengthTree, this.distanceTree);
-}
-
-class _HuffmanTree {
-  final Map<int, int> _symbolsByLengthAndCode;
-  final int _maxBits;
-
-  _HuffmanTree(List<int> codeLengths)
-      : _symbolsByLengthAndCode = <int, int>{},
-        _maxBits = codeLengths.fold<int>(
-            0, (int max, int length) => length > max ? length : max) {
-    if (_maxBits == 0) {
-      return;
-    }
-
-    final List<int> blCount = List<int>.filled(_maxBits + 1, 0);
-    for (final int length in codeLengths) {
-      if (length > 0) {
-        blCount[length]++;
-      }
-    }
-
-    final List<int> nextCode = List<int>.filled(_maxBits + 1, 0);
-    int code = 0;
-    for (int bits = 1; bits <= _maxBits; bits++) {
-      code = (code + blCount[bits - 1]) << 1;
-      nextCode[bits] = code;
-    }
-
-    for (int symbol = 0; symbol < codeLengths.length; symbol++) {
-      final int length = codeLengths[symbol];
-      if (length == 0) {
-        continue;
-      }
-      final int canonicalCode = nextCode[length]++;
-      final int reversedCode = _reverseBits(canonicalCode, length);
-      _symbolsByLengthAndCode[(length << 16) | reversedCode] = symbol;
-    }
-  }
-
-  int decode(_BitReader reader) {
-    int code = 0;
-    for (int length = 1; length <= _maxBits; length++) {
-      code |= reader.readBits(1) << (length - 1);
-      final int? symbol = _symbolsByLengthAndCode[(length << 16) | code];
-      if (symbol != null) {
-        return symbol;
-      }
-    }
-    throw const FormatException('Invalid DEFLATE Huffman code.');
-  }
-}
-
-class _BitReader {
-  final Uint8List bytes;
-  int byteOffset = 0;
-  int bitBuffer = 0;
-  int bitCount = 0;
-
-  _BitReader(this.bytes);
-
-  int readBits(int count) {
-    while (bitCount < count) {
-      if (byteOffset >= bytes.length) {
-        throw const FormatException('Unexpected end of DEFLATE stream.');
-      }
-      bitBuffer |= bytes[byteOffset++] << bitCount;
-      bitCount += 8;
-    }
-    final int mask = (1 << count) - 1;
-    final int value = bitBuffer & mask;
-    bitBuffer >>= count;
-    bitCount -= count;
+    final int value = _buf & ((1 << count) - 1);
+    _buf >>= count;
+    _cnt -= count;
+    if (_virtual != 0 && _cnt < _virtual * 8) throw _eofError;
     return value;
   }
 
-  int readByte() => readBits(8);
-
-  void alignToByte() {
-    final int drop = bitCount % 8;
-    if (drop > 0) {
-      readBits(drop);
+  int _symbol(_Table table) {
+    final int bits = table.bits;
+    while (_cnt < bits) {
+      if (_pos < _src.length) {
+        _buf |= _src[_pos++] << _cnt;
+      } else {
+        _virtual++;
+      }
+      _cnt += 8;
     }
+    final int entry = table.entries[_buf & ((1 << bits) - 1)];
+    final int length = entry >> 16;
+    if (length == 0) throw _badCodeError;
+    _buf >>= length;
+    _cnt -= length;
+    if (_virtual != 0 && _cnt < _virtual * 8) throw _eofError;
+    return entry & 0xffff;
+  }
+
+  void _ensure(int extra) {
+    if (_len + extra <= _out.length) return;
+    int size = _out.length * 2;
+    if (size < _len + extra) size = _len + extra;
+    final Uint8List grown = Uint8List(size);
+    grown.setRange(0, _len, _out);
+    _out = grown;
+  }
+
+  void _stored() {
+    // Drop the bits up to the byte boundary and give back the whole bytes
+    // already read into the bit buffer.
+    final int drop = _cnt & 7;
+    _buf >>= drop;
+    _cnt -= drop;
+    final int buffered = (_cnt >> 3) - _virtual;
+    if (buffered < 0) throw _eofError;
+    _pos -= buffered;
+    _buf = 0;
+    _cnt = 0;
+    _virtual = 0;
+    if (_pos + 4 > _src.length) throw _eofError;
+    final int length = _src[_pos] | (_src[_pos + 1] << 8);
+    final int invertedLength = _src[_pos + 2] | (_src[_pos + 3] << 8);
+    _pos += 4;
+    if ((length ^ 0xffff) != invertedLength) {
+      throw const FormatException('Invalid DEFLATE stored block length.');
+    }
+    if (_pos + length > _src.length) throw _eofError;
+    _ensure(length);
+    _out.setRange(_len, _len + length, _src, _pos);
+    _pos += length;
+    _len += length;
+  }
+
+  void _dynamic() {
+    final int literalLengthCount = _bits(5) + 257;
+    final int distanceCount = _bits(5) + 1;
+    final int codeLengthCount = _bits(4) + 4;
+    const List<int> codeLengthOrder = <int>[
+      16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15, //
+    ];
+    final List<int> codeLengthLengths = List<int>.filled(19, 0);
+    for (int i = 0; i < codeLengthCount; i++) {
+      codeLengthLengths[codeLengthOrder[i]] = _bits(3);
+    }
+    final _Table codeLengthTable = _buildTable(codeLengthLengths);
+    final int total = literalLengthCount + distanceCount;
+    final List<int> lengths = List<int>.filled(total, 0);
+    int n = 0;
+    while (n < total) {
+      final int symbol = _symbol(codeLengthTable);
+      if (symbol <= 15) {
+        lengths[n++] = symbol;
+      } else if (symbol == 16) {
+        if (n == 0) {
+          throw const FormatException('Invalid DEFLATE repeat code.');
+        }
+        final int repeat = _bits(2) + 3;
+        final int previous = lengths[n - 1];
+        for (int i = 0; i < repeat; i++) {
+          if (n >= total) {
+            throw const FormatException('Invalid DEFLATE repeat code.');
+          }
+          lengths[n++] = previous;
+        }
+      } else if (symbol == 17 || symbol == 18) {
+        final int repeat = symbol == 17 ? _bits(3) + 3 : _bits(7) + 11;
+        if (n + repeat > total) {
+          throw const FormatException('Invalid DEFLATE repeat code.');
+        }
+        n += repeat; // already zero
+      } else {
+        throw const FormatException('Invalid DEFLATE code length symbol.');
+      }
+    }
+    _codes(_buildTable(lengths.sublist(0, literalLengthCount)),
+        _buildTable(lengths.sublist(literalLengthCount, total)));
+  }
+
+  /// Decodes one Huffman-coded block. The hot loop keeps the state in
+  /// locals and writes it back at the end.
+  void _codes(_Table literalLength, _Table distance) {
+    final Uint8List src = _src;
+    final int srcLength = src.length;
+    int pos = _pos;
+    int buf = _buf;
+    int cnt = _cnt;
+    int virtual = _virtual;
+    Uint8List out = _out;
+    int len = _len;
+    final Int32List lt = literalLength.entries;
+    final int lb = literalLength.bits;
+    final int lm = (1 << lb) - 1;
+    final Int32List dt = distance.entries;
+    final int db = distance.bits;
+    final int dm = (1 << db) - 1;
+    while (true) {
+      while (cnt < lb) {
+        if (pos < srcLength) {
+          buf |= src[pos++] << cnt;
+        } else {
+          virtual++;
+        }
+        cnt += 8;
+      }
+      int entry = lt[buf & lm];
+      int codeLength = entry >> 16;
+      if (codeLength == 0) throw _badCodeError;
+      buf >>= codeLength;
+      cnt -= codeLength;
+      if (virtual != 0 && cnt < virtual * 8) throw _eofError;
+      final int symbol = entry & 0xffff;
+      if (symbol < 256) {
+        if (len == out.length) {
+          _len = len;
+          _ensure(1);
+          out = _out;
+        }
+        out[len++] = symbol;
+        continue;
+      }
+      if (symbol == 256) break;
+      if (symbol > 285) {
+        throw const FormatException('Invalid DEFLATE length symbol.');
+      }
+      final int lengthIndex = symbol - 257;
+      int length = _lengthBases[lengthIndex];
+      int extra = _lengthExtraBits[lengthIndex];
+      if (extra > 0) {
+        while (cnt < extra) {
+          if (pos < srcLength) {
+            buf |= src[pos++] << cnt;
+          } else {
+            virtual++;
+          }
+          cnt += 8;
+        }
+        length += buf & ((1 << extra) - 1);
+        buf >>= extra;
+        cnt -= extra;
+        if (virtual != 0 && cnt < virtual * 8) throw _eofError;
+      }
+      while (cnt < db) {
+        if (pos < srcLength) {
+          buf |= src[pos++] << cnt;
+        } else {
+          virtual++;
+        }
+        cnt += 8;
+      }
+      entry = dt[buf & dm];
+      codeLength = entry >> 16;
+      if (codeLength == 0) throw _badCodeError;
+      buf >>= codeLength;
+      cnt -= codeLength;
+      if (virtual != 0 && cnt < virtual * 8) throw _eofError;
+      final int distanceSymbol = entry & 0xffff;
+      if (distanceSymbol >= 30) {
+        throw const FormatException('Invalid DEFLATE distance symbol.');
+      }
+      int dist = _distanceBases[distanceSymbol];
+      extra = _distanceExtraBits[distanceSymbol];
+      if (extra > 0) {
+        while (cnt < extra) {
+          if (pos < srcLength) {
+            buf |= src[pos++] << cnt;
+          } else {
+            virtual++;
+          }
+          cnt += 8;
+        }
+        dist += buf & ((1 << extra) - 1);
+        buf >>= extra;
+        cnt -= extra;
+        if (virtual != 0 && cnt < virtual * 8) throw _eofError;
+      }
+      if (dist > len) {
+        throw const FormatException('Invalid DEFLATE backward distance.');
+      }
+      if (len + length > out.length) {
+        _len = len;
+        _ensure(length);
+        out = _out;
+      }
+      int from = len - dist;
+      final int end = len + length;
+      while (len < end) {
+        out[len++] = out[from++];
+      }
+    }
+    _pos = pos;
+    _buf = buf;
+    _cnt = cnt;
+    _virtual = virtual;
+    _out = out;
+    _len = len;
   }
 }
 
@@ -378,14 +462,14 @@ int _readUint32(Uint8List bytes, int offset) =>
     (bytes[offset + 2] << 8) |
     bytes[offset + 3];
 
-final _HuffmanTree _fixedLiteralLengthTree = _HuffmanTree(<int>[
+final _Table _fixedLiteralLengthTable = _buildTable(<int>[
   ...List<int>.filled(144, 8),
   ...List<int>.filled(112, 9),
   ...List<int>.filled(24, 7),
   ...List<int>.filled(8, 8),
 ]);
 
-final _HuffmanTree _fixedDistanceTree = _HuffmanTree(List<int>.filled(32, 5));
+final _Table _fixedDistanceTable = _buildTable(List<int>.filled(32, 5));
 
 const List<int> _lengthBases = <int>[
   3,

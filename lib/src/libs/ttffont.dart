@@ -11,6 +11,7 @@
 library;
 
 import 'dart:math';
+import 'dart:typed_data';
 
 // ============================================================================
 // Data — Leitor/escritor de dados binários TTF
@@ -161,10 +162,9 @@ class TtfData {
       throw RangeError.range(
           pos + bytes, 0, data.length, 'pos', 'Unexpected end of TTF data');
     }
-    final buf = <int>[];
-    for (var i = 0; i < bytes; i++) {
-      buf.add(readByte());
-    }
+    // A fresh copy (callers may modify it); native for typed data.
+    final List<int> buf = data.sublist(pos, pos + bytes);
+    pos += bytes;
     return buf;
   }
 
@@ -267,14 +267,20 @@ class TtfDirectory {
   }
 
   static int _checksum(List<int> data) {
-    final d = List<int>.from(data);
-    while (d.length % 4 != 0) {
-      d.add(0);
+    // Sum of big-endian uint32 words, the last one zero-padded.
+    final int n = data.length;
+    int sum = 0;
+    int i = 0;
+    for (; i + 3 < n; i += 4) {
+      sum += data[i] * 0x1000000 +
+          (data[i + 1] << 16) +
+          (data[i + 2] << 8) +
+          data[i + 3];
     }
-    final tmp = TtfData(d);
-    var sum = 0;
-    for (var i = 0; i < d.length; i += 4) {
-      sum += tmp.readUInt32();
+    if (i < n) {
+      final int b1 = i + 1 < n ? data[i + 1] : 0;
+      final int b2 = i + 2 < n ? data[i + 2] : 0;
+      sum += data[i] * 0x1000000 + (b1 << 16) + (b2 << 8);
     }
     return sum & 0xFFFFFFFF;
   }
@@ -1015,7 +1021,7 @@ class _CompoundGlyph extends _Glyph {
   @override
   List<int> encode([Map<int, int>? old2new]) {
     if (old2new == null || old2new.isEmpty) return raw.data;
-    final encoded = List<int>.from(raw.data);
+    final List<int> encoded = Uint8List.fromList(raw.data);
     for (var i = 0; i < glyphIDs.length; i++) {
       final newId = old2new[glyphIDs[i]] ?? glyphIDs[i];
       final offset = glyphOffsets[i];
@@ -1050,7 +1056,7 @@ class _GlyfTable extends _TtfTable {
       return null;
     }
     data.pos = offset + index;
-    final raw = TtfData(List<int>.from(data.read(len)));
+    final raw = TtfData(data.read(len));
     final numberOfContours = raw.readShort();
     final xMin = raw.readShort();
     final yMin = raw.readShort();
@@ -1264,7 +1270,8 @@ class TTFFont {
   factory TTFFont.open(List<int> rawData) => TTFFont(rawData);
 
   TTFFont(this.rawData) {
-    contents = TtfData(List<int>.from(rawData));
+    // Read-only copy of the font program (a native copy for typed data).
+    contents = TtfData(Uint8List.fromList(rawData));
     contents.pos = 4;
     if (contents.readString(4) == 'ttcf') {
       throw UnsupportedError('TTCF (TrueType Collection) not supported.');

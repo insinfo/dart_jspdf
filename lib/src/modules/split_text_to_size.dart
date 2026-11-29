@@ -2,6 +2,9 @@ import '../fonts.dart';
 import '../jspdf.dart';
 import 'standard_fonts_metrics.dart';
 
+final RegExp _newlinePattern = RegExp(r'\r?\n');
+final RegExp _spacedNewlinePattern = RegExp(r'\s*\n');
+
 /// Plugin de divisão de texto por tamanho.
 ///
 /// Divide strings longas em um array de linhas que cabem
@@ -52,7 +55,7 @@ extension JsPdfSplitText on JsPdf {
 
     final List<String> paragraphs = text is List
         ? text.map((dynamic e) => e.toString()).toList()
-        : text.toString().split(RegExp(r'\r?\n'));
+        : text.toString().split(_newlinePattern);
 
     // Converte maxWidth para unidades de fonte (proporcionais ao tamanho)
     final double fontUnitMaxLen = (1.0 * scaleFactor * maxWidth) / fsize;
@@ -104,7 +107,7 @@ extension JsPdfSplitText on JsPdf {
       pad = ' ' * (lineIndentChars - 1);
       final List<String> wrds = <String>[];
       for (final String word in words) {
-        final List<String> parts = word.split(RegExp(r'\s*\n'));
+        final List<String> parts = word.split(_spacedNewlinePattern);
         if (parts.length > 1) {
           for (int idx = 0; idx < parts.length; idx++) {
             wrds.add(

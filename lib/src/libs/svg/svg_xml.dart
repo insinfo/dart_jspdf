@@ -45,6 +45,13 @@ class SvgXmlElement extends SvgXmlNode {
 
   SvgXmlDocument? _document;
 
+  /// Parsed inline `style` (see `StyleSheets.inlineStyle`), valid while
+  /// [inlineStyleSource] is identical to the `style` attribute.
+  Map<String, String>? inlineStyleCache;
+
+  /// `style` attribute value [inlineStyleCache] was parsed from.
+  String? inlineStyleSource;
+
   /// Creates an element.
   SvgXmlElement(this.name, [Map<String, String>? attributes])
       : attributes = attributes ?? <String, String>{};
@@ -406,8 +413,8 @@ class _SvgXmlParser {
         _skipWhitespace();
         value = _readAttributeValue();
       }
-      element.attributes[attrName] = decodeSvgXmlEntities(
-          value.replaceAll(RegExp(r'[\t\n\r]'), ' '), _entities);
+      element.attributes[attrName] =
+          decodeSvgXmlEntities(_normalizeAttributeWhitespace(value), _entities);
     }
 
     if (_stack.isEmpty) {
@@ -509,3 +516,11 @@ class _SvgXmlParser {
   static bool _isNameChar(int c) =>
       _isNameStart(c) || (c >= 0x30 && c <= 0x39) || c == 0x2D || c == 0x2E;
 }
+
+final RegExp _attributeWhitespace = RegExp(r'[\t\n\r]');
+
+/// XML attribute-value normalization: tabs and line breaks become spaces.
+String _normalizeAttributeWhitespace(String value) =>
+    value.contains('\n') || value.contains('\r') || value.contains('\t')
+        ? value.replaceAll(_attributeWhitespace, ' ')
+        : value;

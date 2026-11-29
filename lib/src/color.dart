@@ -1,6 +1,10 @@
 import 'rgb_color.dart';
 import 'utils.dart';
 
+final RegExp _decimalPattern = RegExp(r'^\d*\.?\d*$');
+final RegExp _hex3Pattern = RegExp(r'^#[0-9A-Fa-f]{3}$');
+final RegExp _hex6Pattern = RegExp(r'^#[0-9A-Fa-f]{6}$');
+
 /// Codificação e decodificação de cores para o formato PDF.
 ///
 /// Suporta espaços de cor: Grayscale, RGB e CMYK.
@@ -104,7 +108,7 @@ String encodeColorString(ColorOptions options) {
     final rgbColor = RGBColor(ch1);
     if (rgbColor.ok) {
       ch1 = rgbColor.toHex();
-    } else if (!RegExp(r'^\d*\.?\d*$').hasMatch(ch1)) {
+    } else if (!_decimalPattern.hasMatch(ch1)) {
       throw ArgumentError(
         'Invalid color "$ch1" passed to jsPDF.encodeColorString.',
       );
@@ -112,12 +116,12 @@ String encodeColorString(ColorOptions options) {
   }
 
   // Converte hex curto (#RGB) para longo (#RRGGBB)
-  if (ch1 is String && RegExp(r'^#[0-9A-Fa-f]{3}$').hasMatch(ch1)) {
+  if (ch1 is String && _hex3Pattern.hasMatch(ch1)) {
     ch1 = '#${ch1[1]}${ch1[1]}${ch1[2]}${ch1[2]}${ch1[3]}${ch1[3]}';
   }
 
   // Converte hex #RRGGBB para componentes numéricos
-  if (ch1 is String && RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(ch1)) {
+  if (ch1 is String && _hex6Pattern.hasMatch(ch1)) {
     final hex = int.parse(ch1.substring(1), radix: 16);
     ch1 = (hex >> 16) & 255;
     ch2 = (hex >> 8) & 255;

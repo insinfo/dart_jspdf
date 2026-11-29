@@ -277,6 +277,8 @@ class JsPdfApiEvent {
   const JsPdfApiEvent(this.topic, this.handler, {this.once = false});
 }
 
+final RegExp _lineBreak = RegExp(r'\r\n|\r|\n');
+
 class JsPdf {
   /// jsPDF `jsPDF.version`.
   static const String version = jsPdfVersion;
@@ -2010,8 +2012,8 @@ class JsPdf {
       if (text.isEmpty) {
         return this;
       }
-      lines = text.contains(RegExp(r'[\r\n]'))
-          ? text.split(RegExp(r'\r\n|\r|\n'))
+      lines = text.contains('\n') || text.contains('\r')
+          ? text.split(_lineBreak)
           : <dynamic>[text];
     } else if (text is List) {
       if (text.isEmpty) {
@@ -3832,7 +3834,12 @@ class JsPdf {
         file.codeUnitAt(3) == 0x00) {
       return file.codeUnits.map((int codeUnit) => codeUnit & 0xff).toList();
     }
-    return base64.decode(file.replaceAll(RegExp(r'\s+'), ''));
+    final bool hasWhitespace = file.contains(' ') ||
+        file.contains('\n') ||
+        file.contains('\r') ||
+        file.contains('\t');
+    return base64
+        .decode(hasWhitespace ? file.replaceAll(RegExp(r'\s+'), '') : file);
   }
 
   ByteBuffer _getArrayBuffer(String data) {

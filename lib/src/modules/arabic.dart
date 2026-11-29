@@ -328,8 +328,29 @@ abstract final class ArabicParser {
   /// Faithful quirk: the original splits on the *literal* string `"\s+"`
   /// (not a regular expression), so words are effectively not split and
   /// only that literal sequence is replaced by a space.
+  static bool _mayNeedShaping(String text) {
+    for (int i = 0; i < text.length; i++) {
+      final int c = text.codeUnitAt(i);
+      if (c < 0x0600) {
+        if (c == 0x5c) return true; // backslash: possible literal "\s+"
+        continue;
+      }
+      if (c <= 0x08ff ||
+          (c >= 0xfb50 && c <= 0xfdff) ||
+          (c >= 0xfe70 && c <= 0xfeff)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static String parseArabic(String? text) {
     final String input = text ?? '';
+    if (!_mayNeedShaping(input)) {
+      // Fast path: no Arabic character (and no literal `\s+`, which the
+      // split below would turn into a space): the text is unchanged.
+      return input;
+    }
     final List<String> words = input.split(r'\s+');
     final List<String> newWords = <String>[];
     for (final String word in words) {

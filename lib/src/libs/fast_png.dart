@@ -167,8 +167,7 @@ DecodedPng decodePng(Uint8List bytes, {bool checkCrc = true}) {
   }
 
   final int channels = channelsForPngColorType(colorType);
-  final Uint8List inflated =
-      Uint8List.fromList(ZLibCodec().decode(idatBuilder.takeBytes()));
+  final Uint8List inflated = ZLibCodec().decode(idatBuilder.takeBytes());
   final Uint8List data = _unfilterPngData(
     inflated,
     width: width,
@@ -220,56 +219,63 @@ Uint8List _unfilterPngData(
     throw const FormatException('PNG image data is truncated.');
   }
 
+  // Rows are reconstructed in place in the result; one loop per filter
+  // type (no per-byte switch, no per-row allocation).
   final Uint8List result = Uint8List(rowByteLength * height);
-  Uint8List previousLine = Uint8List(rowByteLength);
-
+  final int bpp = bytesPerPixel;
   for (int row = 0; row < height; row++) {
-    final int sourceOffset = row * (rowByteLength + 1);
-    final int filterType = filteredData[sourceOffset];
-    final Uint8List line = Uint8List.sublistView(
-      filteredData,
-      sourceOffset + 1,
-      sourceOffset + 1 + rowByteLength,
-    );
-    final int destinationOffset = row * rowByteLength;
-    final Uint8List reconstructed = Uint8List(rowByteLength);
-
-    for (int i = 0; i < rowByteLength; i++) {
-      final int raw = line[i];
-      final int left =
-          i >= bytesPerPixel ? reconstructed[i - bytesPerPixel] : 0;
-      final int up = previousLine[i];
-      final int upLeft =
-          i >= bytesPerPixel ? previousLine[i - bytesPerPixel] : 0;
-
-      int value;
-      switch (filterType) {
-        case 0:
-          value = raw;
-          break;
-        case 1:
-          value = raw + left;
-          break;
-        case 2:
-          value = raw + up;
-          break;
-        case 3:
-          value = raw + ((left + up) >> 1);
-          break;
-        case 4:
-          value = raw + _paethPredictor(left, up, upLeft);
-          break;
-        default:
-          throw FormatException('Unsupported PNG filter type: $filterType.');
-      }
-      reconstructed[i] = value & 0xff;
+    final int src = row * (rowByteLength + 1) + 1;
+    final int filterType = filteredData[src - 1];
+    final int dst = row * rowByteLength;
+    final int prev = dst - rowByteLength; // previous row (row > 0)
+    final int n = rowByteLength;
+    switch (filterType) {
+      case 0:
+        result.setRange(dst, dst + n, filteredData, src);
+        break;
+      case 1:
+        for (int i = 0; i < n; i++) {
+          final int left = i >= bpp ? result[dst + i - bpp] : 0;
+          result[dst + i] = (filteredData[src + i] + left) & 0xff;
+        }
+        break;
+      case 2:
+        if (row == 0) {
+          result.setRange(dst, dst + n, filteredData, src);
+        } else {
+          for (int i = 0; i < n; i++) {
+            result[dst + i] = (filteredData[src + i] + result[prev + i]) & 0xff;
+          }
+        }
+        break;
+      case 3:
+        for (int i = 0; i < n; i++) {
+          final int left = i >= bpp ? result[dst + i - bpp] : 0;
+          final int up = row > 0 ? result[prev + i] : 0;
+          result[dst + i] = (filteredData[src + i] + ((left + up) >> 1)) & 0xff;
+        }
+        break;
+      case 4:
+        for (int i = 0; i < n; i++) {
+          final int left = i >= bpp ? result[dst + i - bpp] : 0;
+          final int up = row > 0 ? result[prev + i] : 0;
+          final int upLeft = row > 0 && i >= bpp ? result[prev + i - bpp] : 0;
+          final int p = left + up - upLeft;
+          int pa = p - left;
+          if (pa < 0) pa = -pa;
+          int pb = p - up;
+          if (pb < 0) pb = -pb;
+          int pc = p - upLeft;
+          if (pc < 0) pc = -pc;
+          final int predictor =
+              pa <= pb && pa <= pc ? left : (pb <= pc ? up : upLeft);
+          result[dst + i] = (filteredData[src + i] + predictor) & 0xff;
+        }
+        break;
+      default:
+        throw FormatException('Unsupported PNG filter type: $filterType.');
     }
-
-    result.setRange(
-        destinationOffset, destinationOffset + rowByteLength, reconstructed);
-    previousLine = reconstructed;
   }
-
   return result;
 }
 
@@ -326,22 +332,6 @@ void _applyPaletteAlpha(List<List<int>> palette, List<int> paletteAlpha) {
   }
 }
 
-int _paethPredictor(int left, int up, int upLeft) {
-  if (left == up && up == upLeft) {
-    return left;
-  }
-  final int pLeft = (up - upLeft).abs();
-  final int pUp = (left - upLeft).abs();
-  final int pUpLeft = (left + up - upLeft - upLeft).abs();
-  if (pLeft <= pUp && pLeft <= pUpLeft) {
-    return left;
-  }
-  if (pUp <= pUpLeft) {
-    return up;
-  }
-  return upLeft;
-}
-
 int _readUint16(Uint8List bytes, int offset) =>
     (bytes[offset] << 8) | bytes[offset + 1];
 
@@ -351,25 +341,26 @@ int _readUint32(Uint8List bytes, int offset) =>
     (bytes[offset + 2] << 8) |
     bytes[offset + 3];
 
-int _crc32(Uint8List type, Uint8List data) {
-  int crc = 0xffffffff;
-  for (final int byte in type) {
-    crc = _crc32Byte(crc, byte);
+final Uint32List _crcTable = () {
+  final Uint32List table = Uint32List(256);
+  for (int n = 0; n < 256; n++) {
+    int c = n;
+    for (int k = 0; k < 8; k++) {
+      c = (c & 1) != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1;
+    }
+    table[n] = c;
   }
-  for (final int byte in data) {
-    crc = _crc32Byte(crc, byte);
+  return table;
+}();
+
+int _crc32(Uint8List type, Uint8List data) {
+  final Uint32List table = _crcTable;
+  int crc = 0xffffffff;
+  for (int i = 0; i < type.length; i++) {
+    crc = table[(crc ^ type[i]) & 0xff] ^ (crc >> 8);
+  }
+  for (int i = 0; i < data.length; i++) {
+    crc = table[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
   }
   return (crc ^ 0xffffffff) & 0xffffffff;
-}
-
-int _crc32Byte(int crc, int byte) {
-  int value = (crc ^ byte) & 0xff;
-  for (int k = 0; k < 8; k++) {
-    if ((value & 1) != 0) {
-      value = 0xedb88320 ^ (value >> 1);
-    } else {
-      value >>= 1;
-    }
-  }
-  return (crc >> 8) ^ value;
 }

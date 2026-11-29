@@ -331,6 +331,18 @@ class BidiEngine {
     List<int>? sourceToTargetMap,
     List<int>? levels,
   ]) {
+    if (sourceToTargetMap == null &&
+        levels == null &&
+        _isInRtl != true &&
+        _isOutRtl != true &&
+        isLeftToRightOnly(text)) {
+      // Fast path: without right-to-left characters or direction marks the
+      // contextual direction is LTR and every left-to-right conversion is
+      // the identity (all levels are 0).
+      _isInRtl ??= false;
+      _isOutRtl ??= false;
+      return text;
+    }
     _init(text, sourceToTargetMap);
     final bool inVisual = _isInVisual == true;
     final bool outVisual = _isOutVisual == true;
@@ -758,6 +770,28 @@ void _setAt(List<int> list, int index, int value) {
   list.add(value);
 }
 
+/// Whether [text] has no right-to-left character and no directional
+/// formatting character, so the BiDi algorithm leaves it unchanged in a
+/// left-to-right paragraph. Conservative: Hebrew/Arabic and related blocks,
+/// their presentation forms, RLM, embeddings/overrides/isolates and
+/// surrogates (supplementary RTL scripts) all take the full algorithm.
+bool isLeftToRightOnly(String text) {
+  for (int i = 0; i < text.length; i++) {
+    final int c = text.codeUnitAt(i);
+    if (c < 0x0590) continue;
+    if (c <= 0x08ff ||
+        c == 0x200f ||
+        (c >= 0x202a && c <= 0x202e) ||
+        (c >= 0x2066 && c <= 0x2069) ||
+        (c >= 0xd800 && c <= 0xdfff) ||
+        (c >= 0xfb1d && c <= 0xfdff) ||
+        (c >= 0xfe70 && c <= 0xfeff)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Reads `list[index]`, returning -1 (never >= a level) when out of range.
 int _levelAt(List<int> list, int index) =>
     index < list.length ? list[index] : -1;
@@ -809,6 +843,13 @@ void applyBidiToTextPayload(
   } on UnsupportedError {
     // Unmodifiable options map: use the default without writing it back.
   }
+  if (_jsBool(options['isInputRtl']) != true &&
+      _jsBool(options['isOutputRtl']) != true &&
+      _isLeftToRightPayload(payload['text'])) {
+    // Fast path: every line is left-to-right only, so doBidiReorder would
+    // return each line unchanged (see BidiEngine.doBidiReorder).
+    return;
+  }
   final Map<dynamic, dynamic> effectiveOptions =
       Map<dynamic, dynamic>.of(options)..['isInputVisual'] = isInputVisual;
   bidi.setOptions(effectiveOptions);
@@ -818,6 +859,19 @@ void applyBidiToTextPayload(
     (String line) => bidi.doBidiReorder(line),
   );
   bidi.setOptions(<String, Object?>{'isInputVisual': true});
+}
+
+bool _isLeftToRightPayload(Object? text) {
+  if (text is String) return isLeftToRightOnly(text);
+  if (text is! List) return true;
+  for (final Object? item in text) {
+    if (item is String) {
+      if (!isLeftToRightOnly(item)) return false;
+    } else if (item is List && item.isNotEmpty && item[0] is String) {
+      if (!isLeftToRightOnly(item[0] as String)) return false;
+    }
+  }
+  return true;
 }
 
 /// Engine shared by all hooks, like the module-level engine of bidiEngine.js.

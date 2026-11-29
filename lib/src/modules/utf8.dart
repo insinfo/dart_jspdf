@@ -7,6 +7,7 @@
 /// Portado de modules/utf8.js do jsPDF.
 library;
 
+import 'dart:typed_data';
 import '../libs/ttffont.dart';
 import '../pdfname.dart';
 
@@ -22,41 +23,98 @@ String _jsNum(num value) =>
 /// [font] deve ser um TTFFont com metadata de cmap e Unicode.
 /// Retorna a string em representação hexadecimal.
 String pdfEscape16(String text, TTFFont font) {
-  final padz = ['', '0', '00', '000', '0000'];
-  final ar = <String>[''];
+  final List<dynamic> widths = font.unicodeData.widths;
+  // Glyphs already listed in `widths` (pairs glyphId, [width]); rebuilt
+  // when the list was changed elsewhere. jsPDF uses widths.indexOf(glyph).
+  Set<int>? seen = _widthGlyphs[font];
+  if (seen == null || seen.length * 2 != widths.length) {
+    seen = <int>{
+      for (int j = 0; j < widths.length; j += 2)
+        if (widths[j] is int) widths[j] as int,
+    };
+    if (seen.length * 2 != widths.length) {
+      seen = null; // unusual content: fall back to scanning
+    } else {
+      _widthGlyphs[font] = seen;
+    }
+  }
+  _UsedGlyphs? used = _usedGlyphs[font];
+  if (used == null || used.length != font.glyIdsUsed.length) {
+    // First use, or the list was changed elsewhere: resynchronize.
+    used = _UsedGlyphs(font.glyIdsUsed.toSet(), font.glyIdsUsed.length);
+    _usedGlyphs[font] = used;
+  }
+  final _GlyphCache cache = _glyphCaches[font] ??= _GlyphCache();
+  final Int32List glyphOf = cache.glyphOf;
+  final StringBuffer out = StringBuffer();
+  for (final int charCode in text.runes) {
+    // The cmap does not change after parsing: cache its BMP lookups.
+    int glyphId;
+    if (charCode < 0x10000) {
+      glyphId = glyphOf[charCode];
+      if (glyphId < 0) {
+        glyphId = font.characterToGlyph(charCode);
+        glyphOf[charCode] = glyphId;
+      }
+    } else {
+      glyphId = font.characterToGlyph(charCode);
+    }
 
-  for (final charCode in text.runes) {
-    final glyphId = font.characterToGlyph(charCode);
-
-    // Registra o glyph como usado
-    font.glyIdsUsed.add(glyphId);
+    // Registra o glyph como usado (once: the subset only needs the set;
+    // jsPDF pushes every occurrence, which the subset deduplicates).
+    if (used.set.add(glyphId)) {
+      font.glyIdsUsed.add(glyphId);
+      used.length = font.glyIdsUsed.length;
+    }
     font.toUnicode[glyphId] = charCode;
 
     // Adiciona largura se ainda não registrada
-    final widths = font.unicodeData.widths;
-    var found = false;
-    for (var j = 0; j < widths.length; j += 2) {
-      if (widths[j] == glyphId) {
-        found = true;
-        break;
+    final bool found;
+    if (seen != null) {
+      found = !seen.add(glyphId);
+    } else {
+      bool scanFound = false;
+      for (int j = 0; j < widths.length; j += 2) {
+        if (widths[j] == glyphId) {
+          scanFound = true;
+          break;
+        }
       }
+      found = scanFound;
     }
     if (!found) {
       widths.add(glyphId);
-      widths.add([font.widthOfGlyph(glyphId).toInt()]);
+      widths.add(<int>[font.widthOfGlyph(glyphId).toInt()]);
     }
 
     if (glyphId == 0) {
       // Espaços não são permitidos no cmap
-      return ar.join('');
-    } else {
-      final hex = glyphId.toRadixString(16);
-      ar.add(padz[4 - hex.length]);
-      ar.add(hex);
+      return out.toString();
     }
+    out.write(cache.hex[glyphId] ??= glyphId.toRadixString(16).padLeft(4, '0'));
   }
-  return ar.join('');
+  return out.toString();
 }
+
+final Expando<Set<int>> _widthGlyphs = Expando<Set<int>>('widthGlyphs');
+
+/// Per-font lookups for [pdfEscape16]: BMP character → glyph id (-1 =
+/// not cached yet) and glyph id → 4-digit hex string.
+class _GlyphCache {
+  final Int32List glyphOf = Int32List(0x10000)..fillRange(0, 0x10000, -1);
+  final Map<int, String> hex = <int, String>{};
+}
+
+final Expando<_GlyphCache> _glyphCaches = Expando<_GlyphCache>('glyphCaches');
+
+class _UsedGlyphs {
+  final Set<int> set;
+  int length;
+
+  _UsedGlyphs(this.set, this.length);
+}
+
+final Expando<_UsedGlyphs> _usedGlyphs = Expando<_UsedGlyphs>('usedGlyphs');
 
 /// Gera um CMap ToUnicode para embedding no PDF.
 ///

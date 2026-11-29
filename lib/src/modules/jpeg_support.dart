@@ -48,22 +48,26 @@ class JpegProcessResult {
 ///
 /// Usa o algoritmo de leitura de marcadores SOF para encontrar
 /// largura, altura e número de componentes de cor.
-JpegInfo? getJpegInfoFromBinary(String binaryData) {
-  if (binaryData.length < 6) return null;
+JpegInfo? getJpegInfoFromBinary(String binaryData) =>
+    _jpegInfo(binaryData.length, binaryData.codeUnitAt);
 
-  var blockLength = binaryData.codeUnitAt(4) * 256 + binaryData.codeUnitAt(5);
-  final len = binaryData.length;
+/// [getJpegInfoFromBinary] on bytes (no binary string conversion).
+JpegInfo? getJpegInfoFromBytes(Uint8List bytes) =>
+    _jpegInfo(bytes.length, (int i) => bytes[i]);
+
+JpegInfo? _jpegInfo(int len, int Function(int index) at) {
+  if (len < 6) return null;
+
+  var blockLength = at(4) * 256 + at(5);
 
   for (var i = 4; i < len; i += 2) {
     i += blockLength;
     if (i + 9 >= len) break;
 
-    if (_sofMarkers.contains(binaryData.codeUnitAt(i + 1))) {
-      final height =
-          binaryData.codeUnitAt(i + 5) * 256 + binaryData.codeUnitAt(i + 6);
-      final width =
-          binaryData.codeUnitAt(i + 7) * 256 + binaryData.codeUnitAt(i + 8);
-      final numComponents = binaryData.codeUnitAt(i + 9);
+    if (_sofMarkers.contains(at(i + 1))) {
+      final height = at(i + 5) * 256 + at(i + 6);
+      final width = at(i + 7) * 256 + at(i + 8);
+      final numComponents = at(i + 9);
 
       String colorSpace;
       switch (numComponents) {
@@ -87,8 +91,7 @@ JpegInfo? getJpegInfoFromBinary(String binaryData) {
       );
     } else {
       if (i + 3 >= len) break;
-      blockLength =
-          binaryData.codeUnitAt(i + 2) * 256 + binaryData.codeUnitAt(i + 3);
+      blockLength = at(i + 2) * 256 + at(i + 3);
     }
   }
 
@@ -106,19 +109,16 @@ JpegProcessResult? processJpeg({
   String? colorSpace,
 }) {
   Uint8List bytes;
-  String binaryString;
-
   if (data is Uint8List) {
     bytes = data;
-    binaryString = uint8ArrayToBinaryString(data);
   } else if (data is String) {
-    binaryString = data;
     bytes = binaryStringToUint8Array(data);
   } else {
     return null;
   }
 
-  final dims = getJpegInfoFromBinary(binaryString);
+  // Only the header is read: no conversion of the whole image to a string.
+  final dims = getJpegInfoFromBytes(bytes);
   if (dims == null) return null;
 
   // Determina o color space a partir dos dados JPEG

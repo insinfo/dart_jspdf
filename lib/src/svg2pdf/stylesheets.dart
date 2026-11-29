@@ -97,6 +97,20 @@ class StyleSheets {
 
   /// Declarations of the `style` attribute of [node] (cached).
   Map<String, String> inlineStyle(SvgXmlElement node) {
+    // Cached on the element (it only depends on its `style` attribute).
+    final String? source = node.attributes['style'];
+    final Map<String, String>? cached = node.inlineStyleCache;
+    if (cached != null && identical(node.inlineStyleSource, source)) {
+      return cached;
+    }
+    final Map<String, String> parsed = _parseInlineStyle(node);
+    node
+      ..inlineStyleCache = parsed
+      ..inlineStyleSource = source;
+    return parsed;
+  }
+
+  Map<String, String> _parseInlineStyle(SvgXmlElement node) {
     return _inlineCache.putIfAbsent(node, () {
       final String? style = node.attributes['style'];
       if (style == null || style.isEmpty) return const <String, String>{};

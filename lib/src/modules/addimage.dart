@@ -449,13 +449,10 @@ Uint8List binaryStringToUint8Array(String binaryString) {
 }
 
 /// Converte Uint8List para binary string.
-String uint8ArrayToBinaryString(Uint8List buffer) {
-  final sb = StringBuffer();
-  for (final byte in buffer) {
-    sb.writeCharCode(byte);
-  }
-  return sb.toString();
-}
+String uint8ArrayToBinaryString(Uint8List buffer) =>
+    // dart2js converts typed byte lists in chunks with
+    // String.fromCharCode.apply (like jsPDF's arrayBufferToBinaryString).
+    String.fromCharCodes(buffer);
 
 /// Informações extraídas de um JPEG.
 class JpegInfo {
