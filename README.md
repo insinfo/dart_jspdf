@@ -91,7 +91,9 @@ Web, image/canvas elements. The format is detected automatically.
 
 ```dart
 pdf.addImage(pngBytes, 'PNG', 20, 20, 60, 40);
-pdf.addImage(webpOrGifBytes, 20, 70, 60, 40);
+pdf.addImage(webpOrGifBytes, 20, 70, 60, 0); // height from the aspect ratio
+pdf.addImage(jpegBytes, 'JPEG', 90, 70, 40, 30, 'photo', 'NONE', 15); // rotated
+final PdfImage info = pdf.getImageProperties(pngBytes); // width, height, ...
 pdf.addImageFromRGBA(
     RgbaImageData(data: rgbaPixels, width: 64, height: 64), 90, 20, 30, 30);
 ```

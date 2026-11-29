@@ -229,6 +229,7 @@ Correções feitas durante a fase:
 #### Fase 9 — Lacunas fechadas (2026-11-28)
 - Texto SVG: gradiente/pattern em fill e stroke, listas `x`/`y`/`dx`/`dy`/`rotate` por caractere, `<textPath>`, `letter-/word-spacing`; opacidade variável de stops exata (soft mask).
 - Decoder JPEG próprio (`lib/src/libs/jpeg_decoder.dart`): baseline, progressivo, aritmético, CMYK/YCCK; bit a bit igual ao `djpeg`. Usado nos filtros SVG (JPEG/BMP não viram mais caixa cinza).
+- `addImage` com as assinaturas do jsPDF (`compression`, `rotation`, objeto de opções, tamanho `0`/negativo = proporção/DPI) e `getImageProperties`.
 - Context2D: operadores Porter-Duff (`source-in`, `destination-out`, `xor`, `copy`, ...) emulados em vetor com Form XObjects + soft masks; stops transparentes interpolados como no canvas (pré-multiplicado).
 
 #### Lacunas conhecidas (não bloqueantes)
@@ -240,7 +241,7 @@ Correções feitas durante a fase:
 
 ### Última validação
 
-- 2026-11-28: `dart analyze` ✅ 0 issues (lints recomendados), `dart format` ✅, `dart test` ✅ 856 testes (VM), `dart test -p chrome` ✅ 810 testes (dart2js), `dart compile exe`/`js` ✅, `dart pub publish --dry-run` ✅ (apenas aviso de arquivos não commitados).
+- 2026-11-28: `dart analyze` ✅ 0 issues (lints recomendados), `dart format` ✅, `dart test` ✅ 978 testes (VM), `dart test -p chrome` ✅ 905 testes (dart2js), `dart compile exe`/`js` ✅, `dart pub publish --dry-run` ✅, CI GitHub Actions ✅.
 
 ---
 

@@ -31,6 +31,66 @@ class ImageCompression {
   static const String slow = 'SLOW';
 }
 
+/// jsPDF's `addImage` options object (`{imageData, format, x, y, width,
+/// height, alias, compression, rotation}`).
+class AddImageOptions {
+  /// Image bytes, data URL, base64 or binary string (or, on the Web, an
+  /// image/canvas element).
+  final Object imageData;
+
+  /// Image format (`'PNG'`, `'JPEG'`, ...); detected when omitted.
+  final String? format;
+
+  /// Position of the top-left corner.
+  final num? x;
+
+  /// Position of the top-left corner.
+  final num? y;
+
+  /// Width; `0` keeps the aspect ratio, negative values are DPI.
+  final num? width;
+
+  /// Height; `0` keeps the aspect ratio, negative values are DPI.
+  final num? height;
+
+  /// Alias used to reuse the image.
+  final String? alias;
+
+  /// `'NONE'`, `'FAST'`, `'MEDIUM'` or `'SLOW'`.
+  final String? compression;
+
+  /// Rotation in degrees (counter-clockwise).
+  final num? rotation;
+
+  const AddImageOptions({
+    required this.imageData,
+    this.format,
+    this.x,
+    this.y,
+    this.width,
+    this.height,
+    this.alias,
+    this.compression,
+    this.rotation,
+  });
+
+  /// Reads jsPDF's options object (`w`/`h` and `angle` are accepted too).
+  factory AddImageOptions.fromMap(Map<dynamic, dynamic> map) {
+    num? n(String key) => map[key] is num ? map[key] as num : null;
+    return AddImageOptions(
+      imageData: map['imageData'] as Object,
+      format: map['format'] as String?,
+      x: n('x'),
+      y: n('y'),
+      width: n('w') ?? n('width'),
+      height: n('h') ?? n('height'),
+      alias: map['alias'] as String?,
+      compression: map['compression'] as String?,
+      rotation: n('rotation') ?? n('angle'),
+    );
+  }
+}
+
 /// Dados de uma imagem para inserção no PDF.
 class PdfImage {
   /// Dados binários da imagem.
@@ -77,6 +137,10 @@ class PdfImage {
 
   /// Predictor para compressão.
   int predictor = 15;
+
+  /// Detected file type (`'PNG'`, `'JPEG'`, ...), set by
+  /// `JsPdf.getImageProperties` as in jsPDF.
+  String? fileType;
 
   PdfImage({
     required this.data,

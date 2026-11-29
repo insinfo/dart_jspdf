@@ -37,7 +37,9 @@ Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
 - Images: PNG, JPEG, GIF, WebP (lossy, lossless, alpha), BMP and raw RGBA,
   with transparency as soft masks. Built-in JPEG encoder and a JPEG decoder
   (baseline, progressive, arithmetic, CMYK/YCCK; bit-exact with libjpeg)
-  used where pixels are needed (SVG filters).
+  used where pixels are needed (SVG filters). `addImage` accepts jsPDF's
+  signatures (`alias`, `compression`, `rotation`, options object, `0`/negative
+  sizes for aspect ratio and DPI) and `getImageProperties` is available.
 - `Context2D` (Canvas 2D API): paths, transforms, clipping, text with
   baseline/alignment, linear and radial gradients (transparent stops
   interpolated like the canvas, in premultiplied alpha), image patterns, blend

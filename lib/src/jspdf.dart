@@ -1573,71 +1573,176 @@ class JsPdf {
   // Images
   // ==========================================================================
 
-  /// Adiciona uma imagem PNG/JPEG ao PDF e a desenha na página atual.
+  /// Adds an image to the current page (port of jsPDF `addImage`).
   ///
-  /// Assinaturas aceitas:
-  /// - `addImage(data, x, y, width, height)`
-  /// - `addImage(data, format, x, y, width, height, alias)`
-  /// - `addImage(data, x, y, width, height, alias, sx, sy, swidth, sheight)`
+  /// Accepted forms (as in jsPDF):
+  /// - `addImage(data, x, y, width, height[, alias, compression, rotation])`
+  /// - `addImage(data, format, x, y, width, height[, alias, compression,
+  ///   rotation])`
+  /// - `addImage(AddImageOptions(imageData: data, x: 10, y: 10, ...))` or a
+  ///   `Map` with an `imageData` key (jsPDF's options object).
+  ///
+  /// `width`/`height` of `0` keep the aspect ratio, negative values are DPI
+  /// (`-96` = 96 dpi), and both omitted/`0` draws the image at 96 dpi.
+  /// `compression` is `'NONE'`, `'FAST'`, `'MEDIUM'` or `'SLOW'` (PNG and
+  /// other Flate-encoded images); `rotation` is in degrees, counter-clockwise
+  /// around the bottom-left corner of the image.
+  ///
+  /// Dart extension: `addImage(data, [format,] x, y, width, height, alias,
+  /// sx, sy, swidth, sheight)` crops the source image.
   JsPdf addImage(
-    dynamic imageData,
-    dynamic formatOrX, [
+    dynamic imageData, [
+    dynamic formatOrX,
     dynamic xOrY,
     dynamic yOrWidth,
     dynamic widthOrHeight,
     dynamic heightOrAlias,
     dynamic alias,
-    double? sourceX,
-    double? sourceY,
-    double? sourceWidth,
-    double? sourceHeight,
+    dynamic compressionOrSourceX,
+    dynamic rotationOrSourceY,
+    dynamic sourceWidthArg,
+    dynamic sourceHeightArg,
   ]) {
     String? format;
-    double x;
-    double y;
-    double width;
-    double height;
+    num? x;
+    num? y;
+    num? width;
+    num? height;
+    String? imageAlias;
+    String? compression;
+    num? rotation;
+    final List<num?> crop = <num?>[];
 
-    if (formatOrX is String) {
-      format = formatOrX;
-      x = (xOrY as num).toDouble();
-      y = (yOrWidth as num).toDouble();
-      width = (widthOrHeight as num).toDouble();
-      height = (heightOrAlias as num).toDouble();
+    num? asNum(dynamic v) => v is num ? v : null;
+
+    if (formatOrX is String || formatOrX == null) {
+      // addImage(data, format, x, y, w, h, alias, compression, rotation)
+      format = formatOrX as String?;
+      x = asNum(xOrY);
+      y = asNum(yOrWidth);
+      width = asNum(widthOrHeight);
+      height = asNum(heightOrAlias);
+      if (alias is String) {
+        imageAlias = alias;
+      }
+      if (compressionOrSourceX is String) {
+        compression = compressionOrSourceX;
+        rotation = asNum(rotationOrSourceY);
+      } else if (compressionOrSourceX is num) {
+        crop.addAll(<num?>[
+          compressionOrSourceX,
+          asNum(rotationOrSourceY),
+          asNum(sourceWidthArg),
+          asNum(sourceHeightArg),
+        ]);
+      }
     } else {
-      x = (formatOrX as num).toDouble();
-      y = (xOrY as num).toDouble();
-      width = (yOrWidth as num).toDouble();
-      height = (widthOrHeight as num).toDouble();
+      // addImage(data, x, y, w, h, alias, compression, rotation)
+      x = asNum(formatOrX);
+      y = asNum(xOrY);
+      width = asNum(yOrWidth);
+      height = asNum(widthOrHeight);
       if (heightOrAlias is String) {
-        alias = heightOrAlias;
+        imageAlias = heightOrAlias;
+      }
+      if (alias is String) {
+        if (_isImageCompressionName(alias)) {
+          compression = alias;
+          rotation = asNum(compressionOrSourceX);
+        } else {
+          imageAlias = alias;
+        }
+      } else if (alias is num) {
+        // Dart extension: addImage(data, x, y, w, h, sx, sy, sw, sh).
+        crop.addAll(<num?>[
+          alias,
+          asNum(compressionOrSourceX),
+          asNum(rotationOrSourceY),
+          asNum(sourceWidthArg),
+        ]);
       }
     }
 
-    String? imageAlias;
-    if (alias is String) {
-      imageAlias = alias;
-    } else if (alias is num) {
-      sourceHeight = sourceWidth;
-      sourceWidth = sourceY;
-      sourceY = sourceX;
-      sourceX = alias.toDouble();
+    final AddImageOptions? options = imageData is AddImageOptions
+        ? imageData
+        : imageData is Map && imageData.containsKey('imageData')
+            ? AddImageOptions.fromMap(imageData)
+            : null;
+    if (options != null) {
+      imageData = options.imageData;
+      format = options.format ?? format;
+      x = options.x ?? x ?? 0;
+      y = options.y ?? y ?? 0;
+      width = options.width ?? width;
+      height = options.height ?? height;
+      imageAlias = options.alias ?? imageAlias;
+      compression = options.compression ?? compression;
+      rotation = options.rotation ?? rotation;
     }
 
-    final PdfImage image =
-        _processImage(imageData, format: format, alias: imageAlias);
+    if (x == null || y == null || x.isNaN || y.isNaN) {
+      throw ArgumentError('Invalid coordinates passed to jsPDF.addImage');
+    }
+
+    final PdfImage image = _processImage(imageData,
+        format: format, alias: imageAlias, compression: compression);
+    final List<double> size = _determineImageSize(width, height, image);
+    final bool hasCrop = crop.length == 4 && !crop.contains(null);
     _drawImage(
       image,
-      x,
-      y,
-      width,
-      height,
-      sourceX: sourceX,
-      sourceY: sourceY,
-      sourceWidth: sourceWidth,
-      sourceHeight: sourceHeight,
+      x.toDouble(),
+      y.toDouble(),
+      size[0],
+      size[1],
+      sourceX: hasCrop ? crop[0]!.toDouble() : null,
+      sourceY: hasCrop ? crop[1]!.toDouble() : null,
+      sourceWidth: hasCrop ? crop[2]!.toDouble() : null,
+      sourceHeight: hasCrop ? crop[3]!.toDouble() : null,
+      rotation: rotation?.toDouble() ?? 0,
     );
     return this;
+  }
+
+  /// Port of jsPDF `getImageProperties`: decodes [imageData] (bytes, data
+  /// URL, base64 or binary string) without adding it to the document.
+  ///
+  /// The result carries `width`, `height`, `colorSpace`,
+  /// `bitsPerComponent`, `filter` and `fileType` (`'PNG'`, `'JPEG'`, ...).
+  PdfImage getImageProperties(dynamic imageData) {
+    final Uint8List bytes = _normalizeImageBytes(imageData);
+    final String fileType = getImageFileTypeByImageData(bytes).toUpperCase();
+    return _decodeImage(bytes, fileType, 0, '', PngCompression.none)
+      ..fileType = fileType;
+  }
+
+  static bool _isImageCompressionName(String value) => const <String>{
+        'NONE',
+        'FAST',
+        'MEDIUM',
+        'SLOW'
+      }.contains(value.toUpperCase());
+
+  /// Port of addimage.js `determineWidthAndHeight`.
+  List<double> _determineImageSize(num? width, num? height, PdfImage image) {
+    double w = width?.toDouble() ?? 0;
+    double h = height?.toDouble() ?? 0;
+    if (w == 0 && h == 0) {
+      w = -96;
+      h = -96;
+    }
+    if (w < 0) {
+      w = (-1 * image.width * 72) / w / _scaleFactor;
+    }
+    if (h < 0) {
+      h = (-1 * image.height * 72) / h / _scaleFactor;
+    }
+    if (w == 0) {
+      w = (h * image.width) / image.height;
+    }
+    if (h == 0) {
+      h = (w * image.height) / image.width;
+    }
+    return <double>[w, h];
   }
 
   /// Adiciona e desenha uma imagem a partir de dados RGBA crus.
@@ -3148,7 +3253,8 @@ class JsPdf {
     }
   }
 
-  PdfImage _processImage(dynamic imageData, {String? format, String? alias}) {
+  PdfImage _processImage(dynamic imageData,
+      {String? format, String? alias, String? compression}) {
     final Uint8List bytes = _normalizeImageBytes(imageData);
     final String imageAlias = alias ?? sHashCode(bytes).toRadixString(16);
     final PdfImage? cached = _imagesByAlias[imageAlias];
@@ -3158,17 +3264,41 @@ class JsPdf {
 
     final String imageType =
         (format ?? getImageFileTypeByImageData(bytes)).toUpperCase();
-    PdfImage image;
+    final PdfImage image = _decodeImage(bytes, imageType, _images.length + 1,
+        imageAlias, _resolveImageCompression(compression));
+    _images.add(image);
+    _imagesByAlias[imageAlias] = image;
+    return image;
+  }
+
+  /// jsPDF `checkCompressValue`: an explicit value wins, otherwise the
+  /// document's `compress` flag decides.
+  PngCompression _resolveImageCompression(String? compression) {
+    switch (compression?.toUpperCase()) {
+      case 'NONE':
+        return PngCompression.none;
+      case 'FAST':
+        return PngCompression.fast;
+      case 'MEDIUM':
+        return PngCompression.medium;
+      case 'SLOW':
+        return PngCompression.slow;
+    }
+    return _compress ? PngCompression.fast : PngCompression.none;
+  }
+
+  PdfImage _decodeImage(Uint8List bytes, String imageType, int index,
+      String imageAlias, PngCompression compression) {
     if (imageType == 'JPEG' || imageType == 'JPG') {
       final JpegProcessResult? result = processJpeg(
         data: bytes,
-        index: _images.length + 1,
+        index: index,
         alias: imageAlias,
       );
       if (result == null) {
         throw const FormatException('Invalid JPEG image data.');
       }
-      image = PdfImage(
+      return PdfImage(
         data: result.data,
         width: result.width,
         height: result.height,
@@ -3180,11 +3310,11 @@ class JsPdf {
     } else if (imageType == 'PNG') {
       final PngProcessResult result = processPNG(
         bytes,
-        index: _images.length + 1,
+        index: index,
         alias: imageAlias,
-        compression: _compress ? PngCompression.fast : PngCompression.none,
+        compression: compression,
       );
-      image = PdfImage(
+      return PdfImage(
         data: result.data,
         width: result.width,
         height: result.height,
@@ -3199,20 +3329,17 @@ class JsPdf {
         alias: imageAlias,
       )..index = result.index;
     } else if (imageType == 'BMP') {
-      image = processBMP(bytes, _images.length + 1, imageAlias);
+      return processBMP(bytes, index, imageAlias);
     } else if (imageType == 'GIF89A' ||
         imageType == 'GIF87A' ||
         imageType == 'GIF') {
-      image = processGIF89A(bytes, _images.length + 1, imageAlias);
+      return processGIF89A(bytes, index, imageAlias);
     } else if (imageType == 'WEBP') {
-      image = processWEBP(bytes, _images.length + 1, imageAlias);
-    } else {
-      throw UnsupportedError('Unsupported image format: $imageType.');
+      return processWEBP(bytes, index, imageAlias);
     }
-
-    _images.add(image);
-    _imagesByAlias[imageAlias] = image;
-    return image;
+    throw UnsupportedError("addImage does not support files of type "
+        "'$imageType', please ensure that a plugin for '$imageType' "
+        'support is added.');
   }
 
   Uint8List _normalizeImageBytes(dynamic imageData) {
@@ -3251,21 +3378,37 @@ class JsPdf {
     double? sourceY,
     double? sourceWidth,
     double? sourceHeight,
+    double rotation = 0,
   }) {
+    // jsPDF writes the rotation matrix with 4 decimals.
+    String rotationMatrix() {
+      final double r = rotation * math.pi / 180;
+      final double c = math.cos(r);
+      final double s = math.sin(r);
+      return '${c.toStringAsFixed(4)} ${s.toStringAsFixed(4)} '
+          '${(-s).toStringAsFixed(4)} ${c.toStringAsFixed(4)} 0 0 cm';
+    }
+
     if (_apiMode == ApiMode.advanced) {
       // As in jsPDF's addImage: in "advanced" mode coordinates are user
       // space (y down, already scaled by the base-change matrix), and the
       // image is drawn bottom up.
       _doc.out('q');
-      _doc.out(
-          '${_hpf(width)} 0 0 ${_hpf(height)} ${_hpf(x)} ${_hpf(y + height)} cm');
+      if (rotation != 0) {
+        _doc.out('1 0 0 1 ${_hpf(x)} ${_hpf(y + height)} cm');
+        _doc.out(rotationMatrix());
+        _doc.out('${_hpf(width)} 0 0 ${_hpf(height)} 0 0 cm');
+      } else {
+        _doc.out(
+            '${_hpf(width)} 0 0 ${_hpf(height)} ${_hpf(x)} ${_hpf(y + height)} cm');
+      }
       _doc.out('1 0 0 -1 0 0 cm');
       _doc.out('/I${image.index} Do');
       _doc.out('Q');
       return;
     }
-    final double scaledX = x * _scaleFactor;
-    final double scaledY = (getPageHeight() - y - height) * _scaleFactor;
+    double originX = x * _scaleFactor;
+    double originY = (getPageHeight() - y - height) * _scaleFactor;
     final double scaledWidth = width * _scaleFactor;
     final double scaledHeight = height * _scaleFactor;
 
@@ -3277,22 +3420,28 @@ class JsPdf {
         sourceHeight > 0;
 
     _doc.out('q');
+    if (rotation != 0) {
+      // Translate to the bottom-left corner, rotate, then draw at the
+      // origin of the rotated space.
+      _doc.out('1 0 0 1 ${_hpf(originX)} ${_hpf(originY)} cm');
+      _doc.out(rotationMatrix());
+      originX = 0;
+      originY = 0;
+    }
     if (crop) {
       _doc.out(
-          '${_hpf(scaledX)} ${_hpf(scaledY)} ${_hpf(scaledWidth)} ${_hpf(scaledHeight)} re W n');
+          '${_hpf(originX)} ${_hpf(originY)} ${_hpf(scaledWidth)} ${_hpf(scaledHeight)} re W n');
       final double cropScaleX = width / sourceWidth;
       final double cropScaleY = height / sourceHeight;
       final double croppedWidth = image.width * cropScaleX * _scaleFactor;
       final double croppedHeight = image.height * cropScaleY * _scaleFactor;
-      final double cropX = (x - sourceX * cropScaleX) * _scaleFactor;
-      final double cropY =
-          (getPageHeight() - y - height + (sourceY * cropScaleY)) *
-              _scaleFactor;
+      final double cropX = originX - sourceX * cropScaleX * _scaleFactor;
+      final double cropY = originY + sourceY * cropScaleY * _scaleFactor;
       _doc.out(
           '${_hpf(croppedWidth)} 0 0 ${_hpf(croppedHeight)} ${_hpf(cropX)} ${_hpf(cropY)} cm');
     } else {
       _doc.out(
-          '${_hpf(scaledWidth)} 0 0 ${_hpf(scaledHeight)} ${_hpf(scaledX)} ${_hpf(scaledY)} cm');
+          '${_hpf(scaledWidth)} 0 0 ${_hpf(scaledHeight)} ${_hpf(originX)} ${_hpf(originY)} cm');
     }
     _doc.out('/I${image.index} Do');
     _doc.out('Q');
