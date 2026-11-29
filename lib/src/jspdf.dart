@@ -1298,7 +1298,9 @@ class JsPdf {
   // ==========================================================================
 
   /// Indica se [style] é um estilo de path válido (ver [validStyles]).
-  bool isValidStyle(String? style) => validStyles.contains(style);
+  bool isValidStyle(String? style) => _validStyleSet.contains(style);
+
+  static final Set<String?> _validStyleSet = validStyles.toSet();
 
   /// Define a operação de pintura usada quando nenhum estilo é informado.
   JsPdf setDefaultPathOperation(String operator) {
@@ -1488,17 +1490,9 @@ class JsPdf {
     double x3,
     double y3,
   ) {
-    _doc.out(
-      <String>[
-        _hpf(scale(x1)),
-        _hpf(_transformScaleY(y1)),
-        _hpf(scale(x2)),
-        _hpf(_transformScaleY(y2)),
-        _hpf(scale(x3)),
-        _hpf(_transformScaleY(y3)),
-        'c',
-      ].join(' '),
-    );
+    _doc.out('${_hpf(scale(x1))} ${_hpf(_transformScaleY(y1))} '
+        '${_hpf(scale(x2))} ${_hpf(_transformScaleY(y2))} '
+        '${_hpf(scale(x3))} ${_hpf(_transformScaleY(y3))} c');
     return this;
   }
 
@@ -1596,15 +1590,8 @@ class JsPdf {
       throw ArgumentError('Invalid arguments passed to jsPDF.rect');
     }
     final double height = _apiMode == ApiMode.compat ? -h : h;
-    _doc.out(
-      <String>[
-        _hpf(scale(x)),
-        _hpf(_transformScaleY(y)),
-        _hpf(scale(w)),
-        _hpf(scale(height)),
-        're',
-      ].join(' '),
-    );
+    _doc.out('${_hpf(scale(x))} ${_hpf(_transformScaleY(y))} '
+        '${_hpf(scale(w))} ${_hpf(scale(height))} re');
     _putStyle(style);
     return this;
   }
