@@ -82,6 +82,17 @@ pdf
   ..text('Olá, ünïcödé', 20, 30);
 ```
 
+To register fonts once for every new document (jsPDF's
+`jsPDF.API.events.push(['addFonts', ...])`):
+
+```dart
+JsPdf.apiEvents.add(JsPdfApiEvent('addFonts', (JsPdf doc, _) {
+  doc
+    ..addFileToVFS('Roboto-Regular.ttf', robotoBase64)
+    ..addFont('Roboto-Regular.ttf', 'Roboto');
+}));
+```
+
 Arabic shaping and the BiDi algorithm are enabled by default, as in jsPDF.
 
 ## Images

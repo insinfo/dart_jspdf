@@ -263,9 +263,38 @@ class _DeferredResourceDictionary {
 /// pdf.text('Hello World!', 10, 10);
 /// pdf.save('test.pdf');
 /// ```
+/// A plugin event subscribed by every new [JsPdf] (see [JsPdf.apiEvents]).
+class JsPdfApiEvent {
+  /// Event topic (e.g. `'addFonts'`, `'addPage'`, `'postPutResources'`).
+  final String topic;
+
+  /// Called with the document (jsPDF's `this`) and the event arguments.
+  final void Function(JsPdf doc, List<dynamic> args) handler;
+
+  /// Unsubscribe after the first call (jsPDF's `[callback, true]`).
+  final bool once;
+
+  const JsPdfApiEvent(this.topic, this.handler, {this.once = false});
+}
+
 class JsPdf {
   /// jsPDF `jsPDF.version`.
   static const String version = jsPdfVersion;
+
+  /// jsPDF `jsPDF.API.events`: events subscribed by every document created
+  /// afterwards (the last added is subscribed first, as in jsPDF).
+  ///
+  /// The `addFonts` event is published while the standard fonts are set
+  /// up, so fonts can be registered once for every new document:
+  ///
+  /// ```dart
+  /// JsPdf.apiEvents.add(JsPdfApiEvent('addFonts', (JsPdf doc, _) {
+  ///   doc
+  ///     ..addFileToVFS('calibri.ttf', calibriBase64)
+  ///     ..addFont('calibri.ttf', 'Calibri');
+  /// }));
+  /// ```
+  static final List<JsPdfApiEvent> apiEvents = <JsPdfApiEvent>[];
 
   /// Mapeamento de nomes de estilos de terminação/junção de linha para os
   /// códigos PDF (`API.CapJoinStyles` do jsPDF).
@@ -460,6 +489,12 @@ class JsPdf {
     );
     _events = PubSub();
     _doc.events = _events;
+    for (int i = apiEvents.length - 1; i >= 0; i--) {
+      final JsPdfApiEvent event = apiEvents[i];
+      _events.subscribe(
+          event.topic, (List<dynamic> args) => event.handler(this, args),
+          once: event.once);
+    }
     // Plugins ativos por padrão em todo documento, como no jsPDF.
     installArabicPlugin(this);
     installBidiPlugin(this);
@@ -471,6 +506,10 @@ class JsPdf {
     _addStandardFonts();
     _activeFontKey = 'F1';
     _activeFontSize = options.fontSize;
+    // jsPDF addFonts: plugins (API.events) can add their fonts here.
+    _events.publish('addFonts', <dynamic>[
+      <String, Object>{'fonts': _fonts, 'dictionary': _fontmap}
+    ]);
 
     // Configurar data e ID
     _creationDate = convertDateToPDFDate(DateTime.now());

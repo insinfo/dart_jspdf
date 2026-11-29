@@ -80,6 +80,8 @@ Version 1.0.0 was a `dart:js` wrapper around the jsPDF JavaScript bundle.
 - New outputs `dataurlnewwindow`, `pdfjsnewwindow` and `pdfobjectnewwindow`
   (popup content built with DOM calls, SRI for the default pdfobject URL),
   `getBlob()`, `JsPdfOptions.lineWidth`.
+- `JsPdf.apiEvents` (jsPDF `jsPDF.API.events`) and the `addFonts` event:
+  register fonts or other plugin hooks once for every new document.
 - The output now follows jsPDF's object order and formatting (images,
   AcroForm fields, annotations, encryption dictionary, Context2D drawing
   operators, display mode, number formatting), and the jsPDF API gaps found
