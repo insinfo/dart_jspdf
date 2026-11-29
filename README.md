@@ -1,5 +1,7 @@
 # jspdf
 
+[![Dart CI](https://github.com/insinfo/dart_jspdf/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/insinfo/dart_jspdf/actions/workflows/ci.yml)
+
 A pure Dart port of [jsPDF](https://github.com/parallax/jsPDF) and its
 ecosystem ([svg2pdf.js](https://github.com/yWorks/svg2pdf.js),
 [jsPDF-AutoTable](https://github.com/simonbengtsson/jsPDF-AutoTable),
