@@ -1,0 +1,2 @@
+# PDFs (test references) are binary: no end-of-line conversion on checkout
+*.pdf binary
