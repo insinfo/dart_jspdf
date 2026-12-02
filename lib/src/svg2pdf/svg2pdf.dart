@@ -128,6 +128,13 @@ class Svg2pdfOptions {
   /// behavior) unless an explicit [filterRenderer] is given. Default `true`.
   final bool renderFilters;
 
+  /// Whether raster images (`<image>` with a PNG, JPEG, ... href) honor
+  /// their `preserveAspectRatio` attribute (default `xMidYMid meet`), as
+  /// browsers do. Default `true`. Set to `false` to stretch them over the
+  /// whole `x/y/width/height` box (svg2pdf.js behavior). SVG images always
+  /// honor it. Dart-only extension.
+  final bool preserveImageAspectRatio;
+
   /// Resolution of rasterized filter results in pixels per PDF point
   /// (default 2.5, i.e. 180 dpi).
   final double filterResolution;
@@ -153,6 +160,7 @@ class Svg2pdfOptions {
     this.filterRenderer,
     this.transform,
     this.renderFilters = true,
+    this.preserveImageAspectRatio = true,
     this.filterResolution = 2.5,
     this.maxFilterPixels = 4000000,
   });
@@ -166,6 +174,8 @@ class Svg2pdfOptions {
     bool? loadExternalStyleSheets,
     SvgFilterRenderer? filterRenderer,
     PdfMatrix? transform,
+    bool? renderFilters,
+    bool? preserveImageAspectRatio,
   }) =>
       Svg2pdfOptions(
         x: x ?? this.x,
@@ -178,7 +188,9 @@ class Svg2pdfOptions {
         loadResourceSync: loadResourceSync,
         filterRenderer: filterRenderer ?? this.filterRenderer,
         transform: transform ?? this.transform,
-        renderFilters: renderFilters,
+        renderFilters: renderFilters ?? this.renderFilters,
+        preserveImageAspectRatio:
+            preserveImageAspectRatio ?? this.preserveImageAspectRatio,
         filterResolution: filterResolution,
         maxFilterPixels: maxFilterPixels,
       );

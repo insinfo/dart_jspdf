@@ -397,12 +397,16 @@ class Svg2pdfEngine {
   /// Whether filters are rendered when no [filterRenderer] is configured.
   final bool renderFilters;
 
+  /// See [Svg2pdfOptions.preserveImageAspectRatio].
+  final bool preserveImageAspectRatio;
+
   /// Built-in raster filter renderer (used when [renderFilters]).
   final RasterSvgFilterRenderer defaultFilterRenderer;
 
   Svg2pdfEngine._(this.pdf, this._resources, Svg2pdfOptions options)
       : filterRenderer = options.filterRenderer,
         renderFilters = options.renderFilters,
+        preserveImageAspectRatio = options.preserveImageAspectRatio,
         defaultFilterRenderer = RasterSvgFilterRenderer(
             resolution: options.filterResolution,
             maxPixels: options.maxFilterPixels);

@@ -12,6 +12,10 @@ import 'package:test/test.dart';
 const String _png1x1 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
+/// 2×1 opaque PNG (aspect ratio 2:1).
+const String _png2x1 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==';
+
 final RegExp _numberToken =
     RegExp(r'(?<=^|[\s\[])-?(?:\d+\.?\d*|\.\d+)(?=$|[\s\]])');
 
@@ -718,6 +722,69 @@ void main() {
       expect(lines, contains('1 0 0 -1 0 0 cm'));
       expect(out, contains('/I0 Do'));
       expect(out, contains('/Subtype /Image'));
+    });
+
+    group('raster image preserveAspectRatio', () {
+      List<String> drawImage(String par) {
+        final JsPdf doc = JsPdf(const JsPdfOptions(unit: 'pt'));
+        doc.addSvgAsImage(
+            '<svg viewBox="0 0 10 10"><image x="1" y="2" width="4" height="4" '
+            '$par href="data:image/png;base64,$_png2x1"/></svg>',
+            0,
+            0,
+            10,
+            10);
+        return _lines(_pageContent(doc));
+      }
+
+      test('default (xMidYMid meet) fits the image without stretching', () {
+        final List<String> lines = drawImage('');
+        // 2:1 in a 4x4 box: 4x2, centered vertically (y 3..5)
+        expect(lines, contains('4 0 0 2 1 5 cm'));
+        expect(lines, isNot(contains('4 0 0 4 1 6 cm')));
+      });
+
+      test('xMinYMax meet aligns to the bottom', () {
+        expect(drawImage('preserveAspectRatio="xMinYMax meet"'),
+            contains('4 0 0 2 1 6 cm'));
+      });
+
+      test('xMidYMid slice covers the box and clips to it', () {
+        final List<String> lines =
+            drawImage('preserveAspectRatio="xMidYMid slice"');
+        // 8x4, centered horizontally (x -1..7), clipped to the 4x4 box
+        expect(lines, contains('8 0 0 4 -1 6 cm'));
+        expect(lines, contains('1 2 4 4 re'));
+        expect(lines, contains('W'));
+      });
+
+      test('none stretches over the box', () {
+        expect(drawImage('preserveAspectRatio="none"'),
+            contains('4 0 0 4 1 6 cm'));
+      });
+
+      test('preserveImageAspectRatio: false keeps svg2pdf.js stretching', () {
+        List<String> imageScales(Svg2pdfOptions options) {
+          final JsPdf doc = JsPdf(const JsPdfOptions(unit: 'pt'));
+          svg2pdfSync(
+              '<svg viewBox="0 0 10 10" width="10" height="10">'
+              '<image x="1" y="2" width="4" height="4" '
+              'preserveAspectRatio="xMidYMid slice" '
+              'href="data:image/png;base64,$_png2x1"/></svg>',
+              doc,
+              options);
+          return _lines(_pageContent(doc))
+              .where((String l) =>
+                  RegExp(r'^4 0 0 [24] ').hasMatch(l) ||
+                  RegExp(r'^8 0 0 4 ').hasMatch(l))
+              .toList();
+        }
+
+        const Svg2pdfOptions base = Svg2pdfOptions(width: 10, height: 10);
+        expect(imageScales(base), <Matcher>[startsWith('8 0 0 4 ')]);
+        expect(imageScales(base.copyWith(preserveImageAspectRatio: false)),
+            <Matcher>[startsWith('4 0 0 4 ')]);
+      });
     });
 
     test('nested SVG data URL images render as vector content', () {

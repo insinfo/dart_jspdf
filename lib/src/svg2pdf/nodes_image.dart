@@ -197,10 +197,73 @@ class ImageNode extends GraphicsNode {
     }
 
     try {
-      context.pdf.addImage(resource.data, x, y, width, height);
+      _addRasterImage(context, resource.data, x, y, width, height);
     } on Object {
       // svg2pdf.js: console.warn(`Could not load image ...`)
     }
+  }
+
+  /// Draws a raster image honoring `preserveAspectRatio` (default
+  /// `xMidYMid meet`), as browsers do. svg2pdf.js stretches the image over
+  /// the whole `x/y/width/height` box regardless of the attribute, which
+  /// distorts any image whose aspect ratio differs from the box; that is
+  /// kept with [Svg2pdfOptions.preserveImageAspectRatio] `false`.
+  void _addRasterImage(Context context, Uint8List data, double x, double y,
+      double width, double height) {
+    final JsPdf pdf = context.pdf;
+    if (!context.engine.preserveImageAspectRatio) {
+      pdf.addImage(data, x, y, width, height);
+      return;
+    }
+    final List<String> par = (element.attributes['preserveAspectRatio'] ?? '')
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((String p) => p.isNotEmpty && p != 'defer')
+        .toList();
+    final String align = par.isNotEmpty ? par[0] : 'xMidYMid';
+    final bool slice = par.length > 1 && par[1] == 'slice';
+
+    double iw = 0, ih = 0;
+    if (align != 'none') {
+      try {
+        final props = pdf.getImageProperties(data);
+        iw = props.width.toDouble();
+        ih = props.height.toDouble();
+      } on Object {
+        // intrinsic size unknown: fall back to filling the box
+      }
+    }
+    // same aspect ratio as the box (or unknown): nothing to fit or clip
+    if (iw <= 0 || ih <= 0 || (iw * height - ih * width).abs() < 1e-9 * iw) {
+      pdf.addImage(data, x, y, width, height);
+      return;
+    }
+
+    double scale = slice
+        ? math.max(width / iw, height / ih)
+        : math.min(width / iw, height / ih);
+    final double w = iw * scale;
+    final double h = ih * scale;
+    double dx = x, dy = y;
+    if (align.contains('xMid')) {
+      dx += (width - w) / 2;
+    } else if (align.contains('xMax')) {
+      dx += width - w;
+    }
+    if (align.contains('YMid')) {
+      dy += (height - h) / 2;
+    } else if (align.contains('YMax')) {
+      dy += height - h;
+    }
+
+    if (!slice) {
+      pdf.addImage(data, dx, dy, w, h);
+      return;
+    }
+    pdf.saveGraphicsState();
+    pdf.rect(x, y, width, height).clip().discardPath();
+    pdf.addImage(data, dx, dy, w, h);
+    pdf.restoreGraphicsState();
   }
 
   @override

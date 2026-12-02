@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.2
+
+- Fix: raster images in SVG (`<image>` with a PNG, JPEG, ... href) now honor
+  their `preserveAspectRatio` attribute (default `xMidYMid meet`), as
+  browsers do: `meet` fits the image in the `x/y/width/height` box, `slice`
+  covers the box and clips to it, `none` stretches. Before, the image was
+  always stretched over the box (svg2pdf.js behavior), which distorted any
+  image whose aspect ratio differed from the box. The new
+  `Svg2pdfOptions.preserveImageAspectRatio` (default `true`) can be set to
+  `false` to keep the svg2pdf.js stretching. `Svg2pdfOptions.copyWith` also
+  takes `renderFilters` and `preserveImageAspectRatio`.
+- Repository: `.gitattributes` marks `*.pdf` as binary, so Windows checkouts
+  with `core.autocrlf` no longer corrupt the reference PDFs of the tests.
+
 ## 2.0.1
 
 - Fix: font subsets of different variants of one family (e.g. regular and

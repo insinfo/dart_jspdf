@@ -147,6 +147,7 @@ extension JsPdfSvg on JsPdf {
         loadResourceSync: base.loadResourceSync,
         filterRenderer: base.filterRenderer,
         renderFilters: base.renderFilters,
+        preserveImageAspectRatio: base.preserveImageAspectRatio,
         filterResolution: base.filterResolution,
         maxFilterPixels: base.maxFilterPixels,
         transform: transform,
