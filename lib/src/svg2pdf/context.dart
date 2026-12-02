@@ -205,6 +205,12 @@ class Context {
   /// matrix is relative to the content stream's default space. Dart-only.
   PdfMatrix streamTransform;
 
+  /// Whether [streamTransform] maps to the page: `false` in the content of
+  /// form XObjects drawn at several places or scales (`<use>` targets,
+  /// markers, patterns, masks), where the page size of an image is unknown.
+  /// Dart-only.
+  bool streamTransformKnown;
+
   /// Text sink replacing jsPDF `text()` (filter rasterization), inherited
   /// by [clone].
   _TextSink? _textSink;
@@ -226,6 +232,7 @@ class Context {
     PdfMatrix? streamTransform,
     this.withinClipPath = false,
     this.withinUse = false,
+    this.streamTransformKnown = true,
   })  : attributeState = attributeState != null
             ? attributeState.clone()
             : AttributeState.defaultState(),
@@ -254,6 +261,7 @@ class Context {
       withinClipPath: withinClipPath ?? this.withinClipPath,
       withinUse: withinUse ?? this.withinUse,
       streamTransform: streamTransform ?? this.streamTransform,
+      streamTransformKnown: streamTransformKnown,
     ).._textSink = _textSink;
   }
 
@@ -280,6 +288,7 @@ class Context {
       withinClipPath: withinClipPath,
       withinUse: withinUse,
       streamTransform: streamTransform ?? pdf.unitMatrix,
+      streamTransformKnown: false,
     );
   }
 }
@@ -400,6 +409,19 @@ class Svg2pdfEngine {
   /// See [Svg2pdfOptions.preserveImageAspectRatio].
   final bool preserveImageAspectRatio;
 
+  /// See [Svg2pdfOptions.maxImageResolution].
+  final double? maxImageResolution;
+
+  /// See [Svg2pdfOptions.imageQuality].
+  final double imageQuality;
+
+  /// See [Svg2pdfOptions.useBrowserCodecs].
+  final bool useBrowserCodecs;
+
+  /// Images reserved while drawing and encoded after it (asynchronous
+  /// [svg2pdf] only; `null` in [svg2pdfSync]).
+  List<_PendingImage>? _pendingImages;
+
   /// Built-in raster filter renderer (used when [renderFilters]).
   final RasterSvgFilterRenderer defaultFilterRenderer;
 
@@ -407,6 +429,9 @@ class Svg2pdfEngine {
       : filterRenderer = options.filterRenderer,
         renderFilters = options.renderFilters,
         preserveImageAspectRatio = options.preserveImageAspectRatio,
+        maxImageResolution = options.maxImageResolution,
+        imageQuality = options.imageQuality,
+        useBrowserCodecs = options.useBrowserCodecs,
         defaultFilterRenderer = RasterSvgFilterRenderer(
             resolution: options.filterResolution,
             maxPixels: options.maxFilterPixels);

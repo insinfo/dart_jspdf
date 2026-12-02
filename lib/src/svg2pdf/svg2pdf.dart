@@ -49,15 +49,21 @@ import '../libs/svg/svg_xml.dart';
 import '../libs/bmp_decoder.dart';
 import '../libs/fast_png.dart';
 import '../libs/jpeg_decoder.dart';
+import '../libs/jpeg_encoder.dart';
 import '../libs/omggif.dart';
 import '../libs/raster/raster.dart' as raster;
 import '../libs/ttffont.dart';
 import '../libs/webp_decoder.dart';
 import '../libs/zlib_codec.dart';
 import '../matrix.dart';
+import '../modules/addimage.dart'
+    show ColorSpaces, PdfImage, getImageFileTypeByImageData, sHashCode;
 import '../modules/fileloading.dart';
+import '../modules/image_header.dart';
+import '../modules/rgba_support.dart' show RgbaImageData, processRGBA;
 import '../pattern.dart';
 import '../pdf_document.dart';
+import '../platform/web_codecs.dart';
 import 'platform/svg_dom.dart';
 
 part 'context.dart';
@@ -65,6 +71,7 @@ part 'fills.dart';
 part 'filter_raster.dart';
 part 'filter_renderer.dart';
 part 'filters.dart';
+part 'image_optimizer.dart';
 part 'nodes_base.dart';
 part 'nodes_container.dart';
 part 'nodes_image.dart';
@@ -135,6 +142,31 @@ class Svg2pdfOptions {
   /// honor it. Dart-only extension.
   final bool preserveImageAspectRatio;
 
+  /// Maximum resolution, in pixels per inch of the page, of the raster
+  /// images (`<image>` with a PNG, JPEG, ... href). An image with more
+  /// pixels than needed to draw it at this resolution is downsampled
+  /// (area average) and re-encoded: as JPEG ([imageQuality]) when opaque,
+  /// as RGB + soft mask when it has transparency. Each image is processed
+  /// once per document and the result is shared by every page. Default
+  /// `null`: images are embedded as they are. 300 suits print, 150 screen.
+  /// Dart-only extension.
+  final double? maxImageResolution;
+
+  /// JPEG quality (`0..1`) of the images re-encoded because of
+  /// [maxImageResolution]. Default `0.92`. Dart-only extension.
+  final double imageQuality;
+
+  /// With [svg2pdf] (the asynchronous entry point) in a browser, use the
+  /// browser codecs when available: `createImageBitmap` to decode and
+  /// downsample, `OffscreenCanvas.convertToBlob` to encode JPEG and
+  /// `CompressionStream` to deflate images of documents created with
+  /// `compress: true`. The images are drawn first and their pixels computed
+  /// after the drawing; the result does not depend on the codecs except for
+  /// rounding in resampled pixels. Elsewhere (the Dart VM, [svg2pdfSync],
+  /// missing APIs) the pure Dart codecs are used. Default `true`.
+  /// Dart-only extension.
+  final bool useBrowserCodecs;
+
   /// Resolution of rasterized filter results in pixels per PDF point
   /// (default 2.5, i.e. 180 dpi).
   final double filterResolution;
@@ -161,6 +193,9 @@ class Svg2pdfOptions {
     this.transform,
     this.renderFilters = true,
     this.preserveImageAspectRatio = true,
+    this.maxImageResolution,
+    this.imageQuality = 0.92,
+    this.useBrowserCodecs = true,
     this.filterResolution = 2.5,
     this.maxFilterPixels = 4000000,
   });
@@ -176,6 +211,9 @@ class Svg2pdfOptions {
     PdfMatrix? transform,
     bool? renderFilters,
     bool? preserveImageAspectRatio,
+    double? maxImageResolution,
+    double? imageQuality,
+    bool? useBrowserCodecs,
   }) =>
       Svg2pdfOptions(
         x: x ?? this.x,
@@ -191,6 +229,9 @@ class Svg2pdfOptions {
         renderFilters: renderFilters ?? this.renderFilters,
         preserveImageAspectRatio:
             preserveImageAspectRatio ?? this.preserveImageAspectRatio,
+        maxImageResolution: maxImageResolution ?? this.maxImageResolution,
+        imageQuality: imageQuality ?? this.imageQuality,
+        useBrowserCodecs: useBrowserCodecs ?? this.useBrowserCodecs,
         filterResolution: filterResolution,
         maxFilterPixels: maxFilterPixels,
       );
@@ -220,7 +261,20 @@ Future<JsPdf> svg2pdf(Object element, JsPdf pdf,
   await styleSheets.load(loader);
   await resources.preload(source.root, loader);
 
-  _render(pdf, source.root, opts, styleSheets, resources);
+  // Images optimized after the drawing, with the browser codecs (see
+  // Svg2pdfOptions.useBrowserCodecs).
+  final List<_PendingImage>? pending =
+      opts.useBrowserCodecs && (webImageDecodeAvailable || webDeflateAvailable)
+          ? <_PendingImage>[]
+          : null;
+  try {
+    _render(pdf, source.root, opts, styleSheets, resources, pending);
+  } finally {
+    // also on failure: no reserved image may stay empty
+    if (pending != null && pending.isNotEmpty) {
+      await _finishPendingImages(pdf, pending, opts.imageQuality);
+    }
+  }
   return pdf;
 }
 
@@ -258,7 +312,8 @@ extension JsPdfSvg2pdf on JsPdf {
 /// Shared rendering entry point of [svg2pdf] and [svg2pdfSync] (port of the
 /// body of svg2pdf.js `svg2pdf()`).
 void _render(JsPdf pdf, SvgXmlElement element, Svg2pdfOptions options,
-    StyleSheets styleSheets, _ResourceStore resources) {
+    StyleSheets styleSheets, _ResourceStore resources,
+    [List<_PendingImage>? pendingImages]) {
   final double x = options.x ?? 0.0;
   final double y = options.y ?? 0.0;
 
@@ -275,7 +330,8 @@ void _render(JsPdf pdf, SvgXmlElement element, Svg2pdfOptions options,
     loadExternalStyleSheets: options.loadExternalStyleSheets,
   );
   final TextMeasure textMeasure = TextMeasure(pdf);
-  final Svg2pdfEngine engine = Svg2pdfEngine._(pdf, resources, options);
+  final Svg2pdfEngine engine = Svg2pdfEngine._(pdf, resources, options)
+    .._pendingImages = pendingImages;
 
   pdf.advancedAPI();
   pdf.saveGraphicsState();

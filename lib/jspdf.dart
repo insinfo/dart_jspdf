@@ -38,6 +38,8 @@ export 'src/modules/autoprint.dart';
 export 'src/modules/standard_fonts_metrics.dart';
 export 'src/modules/outline.dart';
 export 'src/modules/viewerpreferences.dart';
+export 'src/modules/image_header.dart';
+export 'src/platform/web_codecs.dart';
 export 'src/modules/jpeg_support.dart';
 export 'src/modules/cell.dart';
 export 'src/modules/utf8.dart';

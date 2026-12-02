@@ -211,31 +211,44 @@ class ImageNode extends GraphicsNode {
   void _addRasterImage(Context context, Uint8List data, double x, double y,
       double width, double height) {
     final JsPdf pdf = context.pdf;
-    if (!context.engine.preserveImageAspectRatio) {
-      pdf.addImage(data, x, y, width, height);
-      return;
-    }
     final List<String> par = (element.attributes['preserveAspectRatio'] ?? '')
         .trim()
         .split(RegExp(r'\s+'))
         .where((String p) => p.isNotEmpty && p != 'defer')
         .toList();
-    final String align = par.isNotEmpty ? par[0] : 'xMidYMid';
+    final String align = !context.engine.preserveImageAspectRatio
+        ? 'none'
+        : par.isNotEmpty
+            ? par[0]
+            : 'xMidYMid';
     final bool slice = par.length > 1 && par[1] == 'slice';
 
     double iw = 0, ih = 0;
-    if (align != 'none') {
-      try {
-        final props = pdf.getImageProperties(data);
-        iw = props.width.toDouble();
-        ih = props.height.toDouble();
-      } on Object {
-        // intrinsic size unknown: fall back to filling the box
+    if (align != 'none' || _optimizesImages(context)) {
+      // From the header only: getImageProperties would decode the whole
+      // image (all pixels of a PNG with alpha) for every drawing of it,
+      // before addImage finds it in its cache.
+      ImageHeaderSize? size = readImageHeaderSize(data);
+      if (size == null) {
+        try {
+          final props = pdf.getImageProperties(data);
+          size = ImageHeaderSize(props.width, props.height);
+        } on Object {
+          // intrinsic size unknown: fall back to filling the box
+        }
+      }
+      if (size != null) {
+        iw = size.width.toDouble();
+        ih = size.height.toDouble();
       }
     }
-    // same aspect ratio as the box (or unknown): nothing to fit or clip
-    if (iw <= 0 || ih <= 0 || (iw * height - ih * width).abs() < 1e-9 * iw) {
-      pdf.addImage(data, x, y, width, height);
+    // stretched over the box, or same aspect ratio as the box (or unknown):
+    // nothing to fit or clip
+    if (align == 'none' ||
+        iw <= 0 ||
+        ih <= 0 ||
+        (iw * height - ih * width).abs() < 1e-9 * iw) {
+      _drawRaster(context, data, x, y, width, height, iw, ih);
       return;
     }
 
@@ -257,13 +270,33 @@ class ImageNode extends GraphicsNode {
     }
 
     if (!slice) {
-      pdf.addImage(data, dx, dy, w, h);
+      _drawRaster(context, data, dx, dy, w, h, iw, ih);
       return;
     }
     pdf.saveGraphicsState();
     pdf.rect(x, y, width, height).clip().discardPath();
-    pdf.addImage(data, dx, dy, w, h);
+    _drawRaster(context, data, dx, dy, w, h, iw, ih);
     pdf.restoreGraphicsState();
+  }
+
+  /// Whether images may be replaced by optimized ones (see
+  /// `image_optimizer.dart`).
+  static bool _optimizesImages(Context context) =>
+      context.engine.maxImageResolution != null ||
+      context.engine._pendingImages != null;
+
+  /// `addImage` of [data] ([iw] x [ih] pixels, `0` when unknown) at
+  /// [x], [y], [w] x [h], or of its optimized replacement.
+  static void _drawRaster(Context context, Uint8List data, double x, double y,
+      double w, double h, double iw, double ih) {
+    final String? alias = iw > 0 && ih > 0 && _optimizesImages(context)
+        ? _optimizedImageAlias(context, data, iw.round(), ih.round(), w, h)
+        : null;
+    if (alias == null) {
+      context.pdf.addImage(data, x, y, w, h);
+    } else {
+      context.pdf.addImage(data, x, y, w, h, alias);
+    }
   }
 
   @override

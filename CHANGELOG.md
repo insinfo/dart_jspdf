@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.0.3
+
+- Fix (performance regression of 2.0.2): fitting a raster image to its
+  `preserveAspectRatio` box decoded the whole image (all the pixels of a PNG
+  with alpha) on every drawing of it. Its size is now read from the file
+  header (new `readImageHeaderSize`: PNG, JPEG, GIF, BMP, WebP).
+- New `Svg2pdfOptions.maxImageResolution` (pixels per inch, default `null`:
+  off): raster images with more pixels than the drawn size needs at that
+  resolution are downsampled (box filter, alpha-weighted), as JPEG when
+  opaque (`Svg2pdfOptions.imageQuality`, default `0.92`) and as RGB + soft
+  mask otherwise. One copy is made per image and size for the whole
+  document, shared by every page and `svg2pdf` call. Images of `<use>`
+  targets, markers, patterns and masks, drawn at sizes not known while
+  drawing, are not downsampled.
+- New `Svg2pdfOptions.useBrowserCodecs` (default `true`): on the Web, the
+  asynchronous `svg2pdf`/`svg` downsamples with `createImageBitmap` (resize)
+  and encodes JPEG with `OffscreenCanvas.convertToBlob`, and, for documents
+  with `compress: true`, deflates image pixels with `CompressionStream`
+  instead of the Dart deflate (8-bit RGB/RGBA PNGs are decoded in Dart,
+  losslessly, and their pixels deflated by the browser). Images are reserved
+  while drawing and encoded after it. Without these APIs (or on the VM, or
+  in `svg2pdfSync`) the Dart codecs are used. The browser bindings use
+  `dart:js_interop` only (`webDeflate`, `webDecodeImage`, `webEncodeJpeg`,
+  also usable with the WebCodecs `ImageDecoder`).
+- New `JsPdf.setPreparedImage` (store an already encoded image under an
+  alias, or replace a reserved one keeping its index), `hasImageAlias` and
+  `compressesStreams`.
+
 ## 2.0.2
 
 - Fix: raster images in SVG (`<image>` with a PNG, JPEG, ... href) now honor

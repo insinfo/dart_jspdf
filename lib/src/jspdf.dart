@@ -1844,6 +1844,41 @@ class JsPdf {
       ..fileType = fileType;
   }
 
+  /// Whether image (and other) streams are deflated on output
+  /// (`compress: true` or a `FlateEncode` document filter). Dart extension.
+  bool get compressesStreams => _doc.filters.contains('FlateEncode');
+
+  /// Stores an already encoded [image] (e.g. a JPEG or deflated pixels made
+  /// outside of jsPDF) as the image of [alias], without drawing it, and
+  /// returns it. Draw it with `addImage(data, x, y, w, h, alias)`: with a
+  /// known alias the data is not decoded again. Dart extension.
+  ///
+  /// If [alias] already names an image, [image] takes its place and its
+  /// index, so content already drawn with that alias shows [image]: an image
+  /// can be reserved with a placeholder (with the final width and height),
+  /// drawn, and filled in later, before the document is written.
+  PdfImage setPreparedImage(String alias, PdfImage image) {
+    final PdfImage? previous = _imagesByAlias[alias];
+    if (previous != null) {
+      final int position = _images.indexOf(previous);
+      image.index = previous.index;
+      if (position >= 0) {
+        _images[position] = image;
+      } else {
+        _images.add(image);
+      }
+    } else {
+      image.index = _images.length;
+      _images.add(image);
+    }
+    _imagesByAlias[alias] = image;
+    return image;
+  }
+
+  /// Whether an image is stored under [alias] (see [setPreparedImage]).
+  /// Dart extension.
+  bool hasImageAlias(String alias) => _imagesByAlias.containsKey(alias);
+
   static bool _isImageCompressionName(String value) => const <String>{
         'NONE',
         'FAST',

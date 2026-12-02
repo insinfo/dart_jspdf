@@ -3,7 +3,7 @@ description: >-
   Pure Dart port of jsPDF: generate PDF documents on the Web and the Dart VM
   with text, TrueType fonts, images, vector SVG, Canvas 2D, HTML, AcroForms
   and encryption. No runtime dependencies.
-version: 2.0.2
+version: 2.0.3
 repository: https://github.com/insinfo/dart_jspdf
 issue_tracker: https://github.com/insinfo/dart_jspdf/issues
 topics:
